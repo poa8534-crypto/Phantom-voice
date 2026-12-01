@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""The whole app, no microphone and no sound: "Hey Jarvis, what is two plus two?" is a WAV file, Claude is a script.
+
+Checks: it wakes, hears the question, sends it (alone, with web search as the only tool), speaks the reply sentence by
+sentence, never speaks the source line, and shows the source.   python tests/e2e.py
+"""
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import wave
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "phantom_voice"))
+import worker  # noqa: E402
+
+RATE = 16000
+
+
+def voice(k, text):
+    s, r = k.create(text, voice="af_bella", speed=1.0, lang="en-us")
+    x = np.interp(np.linspace(0, len(s), int(len(s) * RATE / r), endpoint=False), np.arange(len(s)), s).astype(np.float32)
+    return x * 10 ** (-22 / 20) / float(np.sqrt(np.mean(x**2)))
+
+
+def main() -> int:
+    from kokoro_onnx import Kokoro
+    k = Kokoro(str(worker.DATA / "kokoro" / "kokoro-v1.0.onnx"), str(worker.DATA / "kokoro" / "voices-v1.0.bin"))
+    gap = np.zeros(int(1.2 * RATE), dtype=np.float32)
+    audio = np.concatenate([gap, voice(k, "Hey Jarvis"), np.zeros(int(0.8 * RATE), dtype=np.float32),
+                            voice(k, "What is two plus two?"), np.zeros(int(14 * RATE), dtype=np.float32)])
+    audio += (np.random.default_rng(1).standard_normal(len(audio)) * 0.0004).astype(np.float32)
+    tmp = Path(tempfile.mkdtemp())
+    wav, fake, args_log = tmp / "in.wav", tmp / "claude", tmp / "args"
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
+        w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
+    reply = "Two plus two is four. Should I proceed?\\nSRC: https://example.org/math\\n"
+    fake.write_text(f"""#!/bin/sh
+echo "$@" > {args_log}
+cat > {tmp}/prompt
+printf '%s\\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{reply}"}}}}}}'
+printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
+""")
+    fake.chmod(0o755)
+    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_CLAUDE=str(fake))
+    py = os.environ.get("PHANTOM_VOICE_PYTHON", sys.executable)
+    try:
+        out = subprocess.run([py, "-m", "phantom_voice", "--no-orb"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=25).stdout
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+    print(out)
+    prompt = (tmp / "prompt").read_text() if (tmp / "prompt").exists() else ""
+    args = args_log.read_text() if args_log.exists() else ""
+    checks = {
+        "woke": "wake" in out,
+        "heard the question": bool(re.search(r"(two|2) plus (two|2)", out.lower())),
+        "question alone is sent": bool(re.search(r"(two|2) plus (two|2)", prompt.lower())) and "Earlier" not in prompt,
+        "spoke the answer": "saying: Two plus two is four" in out and "saying: Should I proceed" in out,
+        "never spoke the source": "saying: SRC" not in out and "example.org" not in out.split("source:")[0].split("saying:")[-1],
+        "web search is the only tool": "--tools WebSearch --allowedTools WebSearch" in args,
+        "source shown": "source: https://example.org/math" in out,
+    }
+    for name, ok in checks.items():
+        print(("ok   " if ok else "FAIL ") + name)
+    return 0 if all(checks.values()) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
