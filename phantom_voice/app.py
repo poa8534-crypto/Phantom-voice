@@ -18,6 +18,8 @@ MIN_SILENCE = 0.9      # seconds of quiet that end your turn
 IDLE_AFTER = 9.0       # seconds with nobody speaking before it goes back to waiting for the wake phrase
 STUCK_AFTER = float(os.environ.get("PHANTOM_VOICE_STUCK_AFTER", 60))     # seconds thinking or speaking with no sign of progress: give up and go back to waiting
 LOG_LIMIT = 1_000_000  # bytes; the log is rotated when it grows past this
+ACK_AFTER = 2.5        # seconds of silence after a question before it says it is working on it
+ACKS = ["Let me look that up.", "One moment.", "Let me check.", "Give me a second."]
 RECHECK_EVERY = 10.0   # seconds between looks for a (better) microphone while waiting for the wake phrase
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "phantom-voice"
 # Phantom's own voice worker: while it runs, Phantom answers "Hey Jarvis" and this one stays quiet.
@@ -89,7 +91,7 @@ class Assistant:
         self.reply_done = False
         self.set("think", question)
         self.log("you:", question)
-        self.ack_at = time.monotonic() + 1.2  # a person would say something rather than leave silence
+        self.ack_at = time.monotonic() + ACK_AFTER  # a person would say something rather than leave a long silence
         self.progress_at = time.monotonic()
         self.ack_id = rid
 
@@ -255,9 +257,11 @@ class Assistant:
         if self.ack_at and now >= self.ack_at:
             self.ack_at = None
             if self.state == "think" and self.ack_id == self.reply_id:
-                self.log("saying (while it works): Let me look that up.")
+                self.acks = getattr(self, "acks", 0) + 1
+                ack = ACKS[self.acks % len(ACKS)]
+                self.log("saying (while it works):", ack)
                 self.speaking = True
-                self.worker.send(cmd="speak", id=self.reply_id, text="Let me look that up.", speed=1.05)
+                self.worker.send(cmd="speak", id=self.reply_id, text=ack, speed=1.05)
         if self.state in ("think", "speak") and now - self.progress_at > STUCK_AFTER:
             # A hung answer or a reply that never played: never stay in a conversation, listening, unattended.
             self.log(f"no progress for {STUCK_AFTER:.0f} s; back to waiting for the wake phrase")
