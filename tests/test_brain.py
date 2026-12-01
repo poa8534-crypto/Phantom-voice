@@ -23,5 +23,30 @@ class T(unittest.TestCase):
         self.assertEqual(said, ["Let me check again", "Rust is at 1.100"])
 
 
+SLOW = """#!/bin/sh
+cat >/dev/null
+echo run >> {log}
+sleep 3
+printf '%s\\n' '{{"type":"result","is_error":false,"result":"late"}}'
+"""
+
+
+class Cancel(unittest.TestCase):
+    def test_a_question_waiting_its_turn_is_cancelled_too(self):
+        import threading, time
+        d = Path(tempfile.mkdtemp()); f, log = d / "claude", d / "runs"
+        f.write_text(SLOW.format(log=log)); f.chmod(0o755)
+        b = Brain(str(f)); results = {}
+        ta = threading.Thread(target=lambda: results.update(a=b.ask("a", lambda _: None))); ta.start()
+        time.sleep(0.3)
+        tb = threading.Thread(target=lambda: results.update(b=b.ask("b", lambda _: None))); tb.start()
+        time.sleep(0.2)
+        b.cancel()  # cancels A, and B which is still waiting for A
+        ta.join(5); tb.join(5)
+        self.assertEqual(results.get("b"), "")
+        self.assertEqual(log.read_text().count("run"), 1, "B must never start")
+        self.assertEqual(b.turns, [], "nothing unheard goes into the history")
+
+
 if __name__ == "__main__":
     unittest.main()

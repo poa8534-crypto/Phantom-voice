@@ -27,7 +27,7 @@ def voice(k, text):
     return x * 10 ** (-22 / 20) / float(np.sqrt(np.mean(x**2)))
 
 
-def main() -> int:
+def scenario(reply: str, hang: bool = False, extra_env: dict | None = None):
     from kokoro_onnx import Kokoro
     k = Kokoro(str(worker.DATA / "kokoro" / "kokoro-v1.0.onnx"), str(worker.DATA / "kokoro" / "voices-v1.0.bin"))
     gap = np.zeros(int(1.2 * RATE), dtype=np.float32)
@@ -39,15 +39,15 @@ def main() -> int:
     with wave.open(str(wav), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
         w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
-    reply = "Two plus two is four. Should I proceed?\\nSRC: https://example.org/math\\n"
     fake.write_text(f"""#!/bin/sh
 echo "$@" > {args_log}
 cat > {tmp}/prompt
+{"sleep 100" if hang else ""}
 printf '%s\\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{reply}"}}}}}}'
 printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
 """)
     fake.chmod(0o755)
-    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_CLAUDE=str(fake), XDG_STATE_HOME=str(tmp))
+    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_CLAUDE=str(fake), XDG_STATE_HOME=str(tmp), **(extra_env or {}))
     py = os.environ.get("PHANTOM_VOICE_PYTHON", sys.executable)
     try:
         out = subprocess.run([py, "-m", "phantom_voice", "--no-orb"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=25).stdout
@@ -56,6 +56,11 @@ printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
     print(out)
     prompt = (tmp / "prompt").read_text() if (tmp / "prompt").exists() else ""
     args = args_log.read_text() if args_log.exists() else ""
+    return out, prompt, args
+
+
+def main() -> int:
+    out, prompt, args = scenario("Two plus two is four. Should I proceed?\\nSRC: https://example.org/math\\n")
     checks = {
         "woke": "wake" in out,
         "heard the question": bool(re.search(r"(two|2) plus (two|2)", out.lower())),
@@ -65,6 +70,12 @@ printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
         "web search is the only tool": "--tools WebSearch --allowedTools WebSearch" in args,
         "source shown": "source: https://example.org/math" in out,
     }
+    # A reply that is only code has nothing to say: it must still go back to listening, then to waiting.
+    code_only, _, _ = scenario("```sh\\nls -la\\n```\\n")
+    checks["a reply with nothing to say does not get stuck"] = "nobody spoke; waiting for the wake phrase again" in code_only and "saying: ls" not in code_only
+    # A hung answer: the watchdog cancels it and goes back to waiting, so it never listens on, unattended.
+    hung, _, _ = scenario("never", hang=True, extra_env={"PHANTOM_VOICE_STUCK_AFTER": "6"})
+    checks["a hung answer is given up"] = "no progress for 6 s; back to waiting" in hung
     for name, ok in checks.items():
         print(("ok   " if ok else "FAIL ") + name)
     return 0 if all(checks.values()) else 1

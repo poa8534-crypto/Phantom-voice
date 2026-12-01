@@ -16,6 +16,8 @@ from .text import Sentences, sources
 HERE = Path(__file__).parent
 MIN_SILENCE = 0.9      # seconds of quiet that end your turn
 IDLE_AFTER = 9.0       # seconds with nobody speaking before it goes back to waiting for the wake phrase
+STUCK_AFTER = float(os.environ.get("PHANTOM_VOICE_STUCK_AFTER", 60))     # seconds thinking or speaking with no sign of progress: give up and go back to waiting
+LOG_LIMIT = 1_000_000  # bytes; the log is rotated when it grows past this
 RECHECK_EVERY = 10.0   # seconds between looks for a (better) microphone while waiting for the wake phrase
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "phantom-voice"
 # Phantom's own voice worker: while it runs, Phantom answers "Hey Jarvis" and this one stays quiet.
@@ -60,6 +62,8 @@ class Assistant:
         self.ack_at: float | None = None
         self.ack_id = 0
         self.paused = False
+        self.speaking = False        # a sentence of the current reply was sent and has not finished playing
+        self.progress_at = time.monotonic()
         self.next_check = 0.0
         self.restarts: list[float] = []
 
@@ -86,6 +90,7 @@ class Assistant:
         self.set("think", question)
         self.log("you:", question)
         self.ack_at = time.monotonic() + 1.2  # a person would say something rather than leave silence
+        self.progress_at = time.monotonic()
         self.ack_id = rid
 
         def run() -> None:
@@ -122,6 +127,7 @@ class Assistant:
         elif kind == "level":
             self.orb.pulse(float(ev.get("level", 0)))
         elif kind == "speech_level":
+            self.progress_at = time.monotonic()
             self.orb.pulse(float(ev.get("level", 0)))
         elif kind == "transcript":
             text = (ev.get("text") or "").strip()
@@ -139,29 +145,38 @@ class Assistant:
             self.set("listen")
         elif kind == "speech_start":
             if ev.get("id") == self.reply_id:
+                self.progress_at = time.monotonic()
                 self.set("speak")
         elif kind == "speech_end":
-            if ev.get("id") == self.reply_id and self.reply_done and not ev.get("interrupted"):
-                self.after_reply()
+            if ev.get("id") == self.reply_id:
+                self.speaking = False
+                self.progress_at = time.monotonic()
+                if self.reply_done and not ev.get("interrupted"):
+                    self.after_reply()
         elif kind == "_say":
             if ev["id"] == self.reply_id:
                 self.ack_at = None
+                self.speaking = True
+                self.progress_at = time.monotonic()
                 self.log("saying:", ev["text"])
                 self.orb.mood(ev["text"])
                 self.worker.send(cmd="speak", id=ev["id"], text=ev["text"], speed=1.0)
         elif kind == "_reply_done":
             if ev["id"] == self.reply_id:
                 self.reply_done = True
+                self.ack_at = None
                 self.worker.send(cmd="speak_end", id=ev["id"])
                 for s in ev["sources"]:
                     self.log("source:", s)
                 self.orb.sources(ev["sources"])
-                if not ev["reply"].strip():
+                if not self.speaking:  # nothing left to play (say, the reply was only code): no speech_end will come
                     self.after_reply()
         elif kind == "_reply_failed":
             if ev["id"] == self.reply_id:
                 self.log("error:", ev["message"])
                 self.reply_done = True
+                self.ack_at = None
+                self.speaking = True
                 self.worker.send(cmd="speak", id=ev["id"], text="Sorry, I could not get an answer.", speed=1.0)
                 self.worker.send(cmd="speak_end", id=ev["id"])
         elif kind == "ready":
@@ -241,7 +256,18 @@ class Assistant:
             self.ack_at = None
             if self.state == "think" and self.ack_id == self.reply_id:
                 self.log("saying (while it works): Let me look that up.")
+                self.speaking = True
                 self.worker.send(cmd="speak", id=self.reply_id, text="Let me look that up.", speed=1.05)
+        if self.state in ("think", "speak") and now - self.progress_at > STUCK_AFTER:
+            # A hung answer or a reply that never played: never stay in a conversation, listening, unattended.
+            self.log(f"no progress for {STUCK_AFTER:.0f} s; back to waiting for the wake phrase")
+            self.brain.cancel()
+            self.reply_id += 1
+            self.worker.send(cmd="stop_speaking")
+            self.to_wake()
+        if now >= getattr(self, "next_rotate", 0.0):
+            self.next_rotate = now + 60
+            rotate_log()
         if self.finish_at and now >= self.finish_at and self.heard_speech:
             self.finish_at = None
             self.worker.send(cmd="finish")
@@ -267,15 +293,31 @@ def single_instance() -> bool:
         return False
 
 
+LOG = STATE_DIR / "phantom-voice.log"
+_logging = False
+
+
 def log_to_file_if_unattended() -> None:
-    """Started with the computer there is no terminal: keep a log (the last two megabytes)."""
-    if sys.stdout.isatty() and "--log" not in sys.argv:
+    """Started with the computer there is no terminal: keep a log (the last two megabytes), readable only by you,
+    since it holds what you asked."""
+    global _logging
+    _logging = True
+    os.umask(0o077)
+    STATE_DIR.chmod(0o700)
+    rotate_log(force_open=True)
+
+
+def rotate_log(force_open: bool = False) -> None:
+    if not _logging:
         return
-    log = STATE_DIR / "phantom-voice.log"
-    if log.exists() and log.stat().st_size > 1_000_000:
-        log.replace(log.with_suffix(".log.1"))
-    f = open(log, "a", buffering=1)
-    os.dup2(f.fileno(), 1)
+    big = LOG.exists() and LOG.stat().st_size > LOG_LIMIT
+    if not (big or force_open):
+        return
+    if big:
+        LOG.replace(LOG.with_suffix(".log.1"))
+    f = open(LOG, "a", buffering=1)
+    LOG.chmod(0o600)
+    os.dup2(f.fileno(), 1)  # the worker and the orb write here too: they share this file
     os.dup2(f.fileno(), 2)
     sys.stdout = sys.stderr = f
 

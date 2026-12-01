@@ -880,7 +880,7 @@ class Listener:
     def recheck(self) -> None:
         """While waiting for the wake phrase: open the microphone if there was none (at login PipeWire or the headset
         may not be ready yet), or move to a better one that has appeared (a headset connected later)."""
-        if os.environ.get("PHANTOM_VOICE_TEST_AUDIO"):
+        if os.environ.get("PHANTOM_VOICE_TEST_AUDIO") or self.wake is None:
             return
         alive = bool(self.thread and self.thread.is_alive())
         if alive and self.mode != "wake":
@@ -893,7 +893,10 @@ class Listener:
         elif picked[0] != self.source and rank_source(picked[0]) < rank_source(self.source or ""):
             emit(event="source_changed", name=picked[0])
             self.stop()
-            self.start("wake")
+            if self.thread and self.thread.is_alive():
+                self.thread.join(timeout=4)
+            if not (self.thread and self.thread.is_alive()):  # else the next look starts it
+                self.start("wake")
 
     def start(self, mode: str = "talk") -> None:
         if mode == "wake" and self.wake is None:

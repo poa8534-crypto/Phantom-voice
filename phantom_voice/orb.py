@@ -45,13 +45,15 @@ class Orb(NoOrb):
         self.wait_since: float | None = None
         self.last_level = 0.0
         self.last_sent = 0.0
+        self.dead = False
+        self.restarted: list[float] = []
 
     def _send(self, obj) -> None:
         try:
             self.proc.stdin.write(json.dumps(obj) + "\n")
             self.proc.stdin.flush()
         except (BrokenPipeError, ValueError, OSError):
-            self.done = True
+            self.dead = True  # the window is gone; the assistant carries on without it
 
     def _push(self) -> None:
         self._send(self.msg)
@@ -87,9 +89,29 @@ class Orb(NoOrb):
         except OSError:
             pass
 
+    def _revive(self) -> None:
+        """The window died (the display was not ready at login, WebKit crashed): start it again, a few times at most."""
+        now = time.monotonic()
+        self.restarted = [t for t in self.restarted if now - t < 600]
+        if len(self.restarted) >= 3:
+            return
+        self.restarted.append(now)
+        print(time.strftime("%H:%M:%S"), "the orb window stopped; starting it again", flush=True)
+        self.proc = subprocess.Popen(["/usr/bin/python3", str(HERE / "orb_window.py")], stdin=subprocess.PIPE, text=True, bufsize=1)
+        self.dead = False
+        self._push()
+
     def run(self, tick) -> None:
-        while not self.done and self.proc.poll() is None:
+        next_revive = 0.0
+        while not self.done:
             tick()
+            if self.dead or self.proc.poll() is not None:
+                self.dead = True
+                if time.monotonic() >= next_revive:
+                    next_revive = time.monotonic() + 15
+                    self._revive()
+                time.sleep(0.02)
+                continue
             now = time.monotonic()
             if now - self.last_sent > 0.04:  # about 25 times a second
                 self.last_sent = now

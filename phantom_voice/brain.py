@@ -29,11 +29,13 @@ class Brain:
         self.proc: subprocess.Popen | None = None
         self.cancelled = threading.Event()
         self.lock = threading.Lock()  # one question at a time; a newer one cancels the older first
+        self.generation = 0  # bumped by cancel(): a question asked before the bump never starts
 
     def available(self) -> bool:
         return shutil.which(self.program) is not None
 
     def cancel(self) -> None:
+        self.generation += 1
         self.cancelled.set()
         p = self.proc
         if p and p.poll() is None:
@@ -48,7 +50,10 @@ class Brain:
 
     def ask(self, question: str, on_text: Callable[[str], None]) -> str:
         """Returns the full reply. Raises RuntimeError on failure; returns what was written if cancelled."""
+        asked_in = self.generation
         with self.lock:
+            if self.generation != asked_in:  # cancelled while it waited for the one before it
+                return ""
             cancelled = self.cancelled = threading.Event()  # this question's own flag: a newer one cannot clear it
             return self._ask(question, on_text, cancelled)
 

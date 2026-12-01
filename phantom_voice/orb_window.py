@@ -26,8 +26,11 @@ W, H = 340, 420
 
 def serve() -> int:
     # A page with module scripts is not allowed from file:// in WebKit, so it is served from this computer only.
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(PAGE))
-    handler.log_message = lambda *a, **k: None
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a, **k):
+            pass
+
+    handler = functools.partial(Quiet, directory=str(PAGE))
     socketserver.TCPServer.allow_reuse_address = True
     server = socketserver.TCPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -55,8 +58,11 @@ def main() -> None:
     win.show_all()
     display = Gdk.Display.get_default()
     mon = display.get_primary_monitor() or display.get_monitor(0)
-    g = mon.get_geometry()
-    win.move(g.x + (g.width - W) // 2, g.y + g.height - H - 20)
+    if mon is not None:
+        g = mon.get_geometry()
+        win.move(g.x + (g.width - W) // 2, g.y + g.height - H - 20)
+    else:  # no monitor reported yet (early at login): the screen's size will do
+        win.move((screen.get_width() - W) // 2, screen.get_height() - H - 20)
     # Click-through: the orb floats over other windows without taking the mouse.
     import cairo
     win.input_shape_combine_region(cairo.Region())

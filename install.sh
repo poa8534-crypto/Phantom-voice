@@ -11,6 +11,8 @@ voice="${PHANTOM_VOICE_VOICE:-en_US-lessac-medium}"
 for tool in pw-record pw-play pw-dump wpctl; do
     command -v "$tool" >/dev/null || { echo "PipeWire's $tool is needed for the microphone and speaker." >&2; exit 1; }
 done
+/usr/bin/python3 -c 'import gi; gi.require_version("Gtk", "3.0"); gi.require_version("WebKit2", "4.1")' 2>/dev/null ||
+    echo "Note: the orb window needs GTK 3 and WebKitGTK (Debian/Kali: sudo apt install gir1.2-webkit2-4.1). Without it, voice still works." >&2
 command -v claude >/dev/null || echo "Note: install Claude Code (claude) for answers: https://claude.com/claude-code" >&2
 
 python3 -m venv "$env"
@@ -46,7 +48,7 @@ Categories=Utility;
 Keywords=voice;assistant;jarvis;phantom;
 StartupNotify=false
 DESKTOP
-# Start with the computer (log in), after the desktop and sound have had a moment to come up.
+# Start with the computer (log in). If the microphone or display is not ready yet, the app keeps looking.
 mkdir -p "$HOME/.config/autostart"
 sed -e 's/^StartupNotify=false/StartupNotify=false\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=8/' \
     "$HOME/.local/share/applications/phantom-voice.desktop" > "$HOME/.config/autostart/phantom-voice.desktop"
