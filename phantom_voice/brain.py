@@ -65,6 +65,11 @@ class Brain:
                 except ValueError:
                     continue
                 if v.get("type") == "stream_event":
+                    ev = v["event"]
+                    # A second block of text (after a search) starts a new paragraph, so sentences never run together.
+                    if ev.get("type") == "content_block_start" and (ev.get("content_block") or {}).get("type") == "text" and written:
+                        written += "\n\n"
+                        on_text("\n\n")
                     d = v["event"].get("delta") or {}
                     if v["event"].get("type") == "content_block_delta" and d.get("type") == "text_delta":
                         written += d["text"]

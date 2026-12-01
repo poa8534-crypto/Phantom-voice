@@ -54,6 +54,8 @@ class Assistant:
         self.idle_at: float | None = None
         self.reply_done = True
         self.spoke_last: int | None = None
+        self.ack_at: float | None = None
+        self.ack_id = 0
 
     # -- helpers --
     def set(self, state: str, caption: str = "") -> None:
@@ -77,6 +79,8 @@ class Assistant:
         self.reply_done = False
         self.set("think", question)
         self.log("you:", question)
+        self.ack_at = time.monotonic() + 1.2  # a person would say something rather than leave silence
+        self.ack_id = rid
 
         def run() -> None:
             splitter, speed = Sentences(), 1.0
@@ -135,6 +139,7 @@ class Assistant:
                 self.after_reply()
         elif kind == "_say":
             if ev["id"] == self.reply_id:
+                self.ack_at = None
                 self.log("saying:", ev["text"])
                 self.orb.mood(ev["text"])
                 self.worker.send(cmd="speak", id=ev["id"], text=ev["text"], speed=1.0)
@@ -179,6 +184,11 @@ class Assistant:
                 self.handle(self.events.get_nowait())
             except queue.Empty:
                 break
+        if self.ack_at and now >= self.ack_at:
+            self.ack_at = None
+            if self.state == "think" and self.ack_id == self.reply_id:
+                self.log("saying (while it works): Let me look that up.")
+                self.worker.send(cmd="speak", id=self.reply_id, text="Let me look that up.", speed=1.05)
         if self.finish_at and now >= self.finish_at and self.heard_speech:
             self.finish_at = None
             self.worker.send(cmd="finish")
