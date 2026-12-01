@@ -1,16 +1,36 @@
-"""The little window: a glowing orb that shows whether it is waiting, listening, thinking or speaking."""
+"""The orb: Phantom's own orb, in its own window (orb_window.py, run with the system Python that has GTK and WebKit)."""
+import json
+import re
+import subprocess
+import sys
 import time
+from pathlib import Path
 
-COLORS = {"wait": "#2a2748", "listen": "#4aa8ff", "think": "#ffb454", "speak": "#9d8cff"}
-HIDE_AFTER = 2.5  # seconds back in "wait" before the window goes away
+HERE = Path(__file__).parent
+HIDE_AFTER = 2.5  # seconds back at "waiting" before the orb sinks away
+PHASE = {"wait": "listening", "listen": "listening", "think": "thinking", "speak": "speaking"}
+
+# How a sentence feels (the same rules as Phantom's voice/mood.ts): the orb's colour follows it.
+MOODS = [
+    ("sorry", r"\b(sorry|apolog\w*|unfortunately|couldn'?t|could not|failed|didn'?t work|doesn'?t work|can'?t|cannot)\b"),
+    ("careful", r"\b(careful|warning|be sure|make sure|danger\w*|risky|destructive|only against|in scope|authori[sz]ed|do not|don'?t)\b"),
+    ("upbeat", r"!|\b(great|nice|good news|found it|success\w*|solved|got it|there it is|well done|perfect|excellent|nice work)\b"),
+    ("curious", r"\?\s*$"),
+]
+
+
+def mood_of(sentence: str) -> str:
+    return next((m for m, rule in MOODS if re.search(rule, sentence, re.I)), "calm")
 
 
 class NoOrb:
+    done = False
+
     def show(self, state, caption=""): pass
     def pulse(self, level): pass
     def sources(self, urls): pass
+    def mood(self, sentence): pass
     def quit(self): self.done = True
-    done = False
 
     def run(self, tick):
         while not self.done:
@@ -18,79 +38,66 @@ class NoOrb:
             time.sleep(0.03)
 
 
-class Orb:
-    W, H = 320, 250
-
+class Orb(NoOrb):
     def __init__(self) -> None:
-        import tkinter as tk
-        self.tk = tk
-        self.root = tk.Tk()
-        self.root.title("Phantom Voice")
-        self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True)
-        self.root.configure(bg="#0b0a1c")
-        self.canvas = tk.Canvas(self.root, width=self.W, height=170, bg="#0b0a1c", highlightthickness=0)
-        self.canvas.pack()
-        self.caption = tk.Label(self.root, text="", fg="#d9d4ff", bg="#0b0a1c", wraplength=self.W - 24, font=("Sans", 11))
-        self.caption.pack(fill="x", padx=12)
-        self.links = tk.Label(self.root, text="", fg="#8a85b8", bg="#0b0a1c", wraplength=self.W - 24, font=("Sans", 8), justify="left")
-        self.links.pack(fill="x", padx=12, pady=(2, 8))
-        self.state, self.level, self.visible, self.wait_since = "wait", 0.0, False, time.monotonic()
-        self.root.withdraw()
-        self.root.bind("<Button-1>", lambda e: self.root.withdraw())
-        self.disc = self.glow = None
-        self.phase = 0.0
+        self.proc = subprocess.Popen(["/usr/bin/python3", str(HERE / "orb_window.py")], stdin=subprocess.PIPE, text=True, bufsize=1)
+        self.msg = {"state": "listening", "visible": False, "mood": "calm"}
+        self.wait_since: float | None = None
+        self.last_level = 0.0
+        self.last_sent = 0.0
 
-    def show(self, state, caption=""):
-        self.state = state
+    def _send(self, obj) -> None:
+        try:
+            self.proc.stdin.write(json.dumps(obj) + "\n")
+            self.proc.stdin.flush()
+        except (BrokenPipeError, ValueError, OSError):
+            self.done = True
+
+    def _push(self) -> None:
+        self._send(self.msg)
+
+    def show(self, state, caption="") -> None:
+        self.wait_since = time.monotonic() if state == "wait" else None
         if state == "wait":
-            self.wait_since = time.monotonic()
-        else:
-            if not self.visible:
-                x = (self.root.winfo_screenwidth() - self.W) // 2
-                y = self.root.winfo_screenheight() - self.H - 70
-                self.root.geometry(f"{self.W}x{self.H}+{x}+{y}")
-                self.root.deiconify()
-                self.root.lift()
-                self.visible = True
-            if state == "listen" and not caption:
-                self.links.config(text="")
-        if caption:
-            self.caption.config(text=caption[:140])
-        elif state == "listen":
-            self.caption.config(text="Listening...")
+            return  # stays up a moment, then sinks away (see run)
+        if state == "listen" and not caption:
+            caption = ""
+        self.msg = {**self.msg, "state": PHASE[state], "visible": True, "caption": caption[:140]}
+        if state in ("listen", "think"):
+            self.msg["mood"] = "calm" if state == "listen" else self.msg.get("mood", "calm")
+        if state == "think":
+            self.msg["sources"] = []
+        self._push()
 
-    def pulse(self, level):
-        self.level = max(self.level * 0.6, min(1.0, level * 2.2))
+    def mood(self, sentence: str) -> None:
+        self.msg = {**self.msg, "mood": mood_of(sentence)}
+        self._push()
 
-    def sources(self, urls):
-        self.links.config(text="\n".join(urls[:4]))
+    def sources(self, urls) -> None:
+        self.msg = {**self.msg, "sources": list(urls)[:3]}
+        self._push()
 
-    def quit(self):
-        self.root.quit()
+    def pulse(self, level) -> None:
+        self.last_level = max(self.last_level * 0.5, min(1.0, level))
 
-    def draw(self):
-        c, color = self.canvas, COLORS.get(self.state, "#2a2748")
-        self.phase += 0.12
-        breathe = 4 * (1 + __import__("math").sin(self.phase)) if self.state in ("think", "wait") else 0
-        r = 34 + 26 * self.level + breathe
-        cx, cy = self.W / 2, 85
-        c.delete("all")
-        for k, a in ((2.2, "#15122e"), (1.7, "#1d1940"), (1.35, "#2a2360")):
-            if self.state != "wait":
-                g = min(r * k, 82)  # never past the window's edge
-                c.create_oval(cx - g, cy - g, cx + g, cy + g, fill=a, outline="")
-        c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline="")
-        self.level *= 0.88
+    def quit(self) -> None:
+        self.done = True
+        try:
+            self.proc.stdin.close()
+        except OSError:
+            pass
 
-    def run(self, tick):
-        def loop():
+    def run(self, tick) -> None:
+        while not self.done and self.proc.poll() is None:
             tick()
-            if self.visible:
-                self.draw()
-                if self.state == "wait" and time.monotonic() - self.wait_since > HIDE_AFTER:
-                    self.root.withdraw()
-                    self.visible = False
-            self.root.after(33, loop)
-        self.root.after(33, loop)
-        self.root.mainloop()
+            now = time.monotonic()
+            if now - self.last_sent > 0.04:  # about 25 times a second
+                self.last_sent = now
+                self._send({"level": round(self.last_level, 3)})
+                self.last_level *= 0.8
+            if self.wait_since and now - self.wait_since > HIDE_AFTER:
+                self.wait_since = None
+                self.msg = {**self.msg, "visible": False, "caption": "", "sources": []}
+                self._push()
+            time.sleep(0.02)
+        self.quit()

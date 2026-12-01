@@ -14,7 +14,7 @@ speaker <- text-to-speech (Kokoro, Piper fallback) <- only the prose of the repl
 
 ![The orb: listening, thinking, speaking](docs/orbs.png)
 
-*Blue: listening. Amber: thinking. Violet: speaking, with the sources under the answer.*
+*The orb from Phantom: listening, thinking, speaking (with the sources under the answer). Its colour follows how the sentence feels.*
 
 ## Privacy
 
@@ -26,7 +26,7 @@ speaker <- text-to-speech (Kokoro, Piper fallback) <- only the prose of the repl
 
 ## Install
 
-Needs Linux with PipeWire (`pw-record`, `pw-play`, `wpctl`), Python 3.11+ with Tk, and
+Needs Linux with PipeWire (`pw-record`, `pw-play`, `wpctl`), Python 3.11+, GTK 3 with WebKitGTK (for the orb window; `gir1.2-webkit2-4.1`), and
 [Claude Code](https://claude.com/claude-code) signed in.
 
 ```
@@ -38,7 +38,7 @@ application menu, or run `phantom-voice`.
 
 ## Use
 
-- Say "Hey Jarvis" (also "Hi/Okay/Yo Jarvis"). A small orb appears: blue listening, amber thinking, violet speaking.
+- Say "Hey Jarvis" (also "Hi/Okay/Yo Jarvis"). The orb rises at the bottom of the screen and sinks away when you are done.
 - Ask. Pause when you are done. It answers, and you can keep talking for a few seconds without the phrase again.
 - With a headset, `phantom-voice --barge-in` lets you interrupt it mid-sentence.
 - `phantom-voice --no-orb` for the terminal only. `phantom-voice --selftest` checks the speech chain.
@@ -55,3 +55,6 @@ python phantom_voice/bench/interrupt_test.py
 ```
 
 Derived from the voice assistant in [Phantom](https://github.com/poa8534-crypto/Phantom).
+
+The orb's page is built from `orb-ui/` (`cd orb-ui && npm install && npx vite build`) into `phantom_voice/orb_page/`,
+which is committed, so running the app needs no Node. Orb engine: MIT, see `orb-ui/src/LICENSE-THIRD-PARTY.md`.

@@ -136,6 +136,7 @@ class Assistant:
         elif kind == "_say":
             if ev["id"] == self.reply_id:
                 self.log("saying:", ev["text"])
+                self.orb.mood(ev["text"])
                 self.worker.send(cmd="speak", id=ev["id"], text=ev["text"], speed=1.0)
         elif kind == "_reply_done":
             if ev["id"] == self.reply_id:
