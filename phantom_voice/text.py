@@ -10,19 +10,47 @@ PATH = re.compile(r"(?:^|\s)(?:/|~/|\./)[^\s]{2,}|\b[A-Za-z]:\\\S*|\b[\w.-]+/[\w
 DOMAIN = re.compile(r"\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io|dev|ai|co|uk|de|in|gov|edu|xyz|app)\b(?:/\S*)?", re.I)
 INDENTED = re.compile(r"^(?: {4,}|\t)(?![-*+]\s|\d+[.)]\s)\S.*$", re.M)
 LONG = re.compile(r"(?<![A-Za-z0-9+/_=-])(?:[A-Fa-f0-9]{16,}|[A-Za-z0-9+/_-]{28,}={0,2})(?![A-Za-z0-9+/_-])")
-SRC = re.compile(r"^\s*SRC:\s*(\S+)\s*$", re.M)
-SPEED = re.compile(r"^\s*SPEED:\s*([0-9]*\.?[0-9]+)\s*$", re.M)
-WEB_LEAD = None
+# Lines for the screen, never spoken. The model does not always keep the exact format ("**SPEED: 1.3**",
+# "Speed: 1.3 Okay!", "- SRC: https://a (Wikipedia)"), so markup around the tag and its case are allowed.
+_MARK = r"[ \t>*_`-]*"
+SRC = re.compile(rf"^{_MARK}SRC\s*:.*$", re.M | re.I)
+SPEED = re.compile(rf"^{_MARK}SPEED\s*:[ \t*_`]*([0-9]*\.?[0-9]+)[ \t*_`]*", re.M | re.I)
+SPEED_HEAD = re.compile(rf"\A\s*{_MARK}SPEED\s*:[ \t*_`]*([0-9]*\.?[0-9]+)", re.I)
 
 
 def sources(reply: str) -> list[str]:
-    return SRC.findall(reply)
+    return [m.group(0).rstrip(".,;") for line in SRC.findall(reply) if (m := URL.search(line))]
+
+
+def clamp_speed(v: float) -> float:
+    return max(0.7, min(1.6, v))
 
 
 def speed_in(reply: str) -> float | None:
     """The pace the model asked for with a `SPEED:` line, if any (never spoken)."""
     m = SPEED.search(reply)
-    return max(0.7, min(1.6, float(m.group(1)))) if m else None
+    return clamp_speed(float(m.group(1))) if m else None
+
+
+def head_speed(raw: str) -> tuple[bool, float | None]:
+    """The pace set by a SPEED tag at the very start of a reply, as it streams in: (decided, pace).
+    Only the start counts, so a SPEED line later on (say, from a web page) never changes anything."""
+    m = SPEED_HEAD.match(raw)
+    if m:
+        rest = raw[m.end():]
+        if rest and not re.match(r"[0-9.]", rest):
+            return True, clamp_speed(float(m.group(1)))
+        return False, None  # the number may not be complete yet
+    start = raw.lstrip(" \t\n>*_`-")
+    if "speed:".startswith(start.lower()[:6]) and len(start) < 6:
+        return False, None  # could still become a SPEED tag
+    return True, None
+
+
+def finish_head_speed(raw: str) -> float | None:
+    """At the end of a reply: a reply that is only "SPEED: 1.3" (no newline) still counts."""
+    m = SPEED_HEAD.match(raw)
+    return clamp_speed(float(m.group(1))) if m and not raw[m.end():].strip(" \t\n*_`") else None
 
 
 def speakable(text: str) -> str:

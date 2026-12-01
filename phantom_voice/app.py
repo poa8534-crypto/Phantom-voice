@@ -10,11 +10,11 @@ import threading
 import time
 from pathlib import Path
 
-from .brain import Brain
 import re
 
+from .brain import Brain
 from .orb import mood_of
-from .text import Sentences, sources, speed_in
+from .text import Sentences, clamp_speed, finish_head_speed, head_speed, sources
 
 HERE = Path(__file__).parent
 MIN_SILENCE = 0.9      # seconds of quiet that end your turn
@@ -32,41 +32,82 @@ STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state"))
 PHANTOM_WORKER = "/ctfdeck/voice/worker.py"
 
 
-_FASTER = re.compile(r"\b(talk|speak|go|say it|read)\b.{0,20}\b(faster|quicker|quickly|fast)\b|\b(speed (it )?up|hurry up)\b", re.I)
-_SLOWER = re.compile(r"\b(talk|speak|go|say it|read)\b.{0,20}\b(slower|slowly|slow)\b|\bslow (it )?down\b", re.I)
-_NORMAL = re.compile(r"\b(normal|regular|usual|default) (speed|pace)\b|\b(talk|speak) normally\b", re.I)
+# A pace change only when the WHOLE utterance is a command to the assistant, or a complaint about its pace.
+# Questions and sentences that merely mention speed ("how can I read faster?") go to the model.
+# The cases both apps must agree on are in tests/speed_cases.json (Phantom keeps a copy).
+_VERB = r"(?:talk|speak|go|read|say it)"
+_FAST = r"(?:faster|quicker|more quickly)"
+_SLOW = r"(?:slower|more slowly|slowly)"
+_COMMANDS = [
+    (re.compile(rf"(?:{_VERB} )?{_FAST}|speed (?:it )?up|hurry(?: up)?|pick up the pace"), "faster"),
+    (re.compile(rf"(?:{_VERB} )?{_SLOW}|slow (?:it )?down"), "slower"),
+    (re.compile(r"(?:(?:go )?back to )?(?:your )?(?:normal|regular|usual|default) (?:speed|pace)|(?:talk|speak) normally"), "normal"),
+]
+# "You talk too fast", "don't talk so fast", "why are you talking so fast": the opposite of what is said.
+_COMPLAINT = re.compile(r"(?:you|you're|you are|why are you|don't|do not|stop) (?:talk|speak|read)(?:ing|s)? "
+                        r"(?:too|so) (fast|quick|quickly|slow|slowly)")
+_LEAD = re.compile(r"^(?:okay|ok|alright|hey|so|um|uh|phantom|jarvis|please|can you|could you|would you|will you) ")
+_TAIL = re.compile(r" (?:please|now|for me|thanks|thank you)$")
+_SOFT = re.compile(r"\b(?:a little bit|a little|a bit|slightly|much|way|a lot|really|more|just|even)\b(?! (?:quickly|slowly))")
+
+
+def pace_intent(text: str) -> str | None:
+    """'faster', 'slower' or 'normal' when the utterance is a pace command, else None."""
+    t = re.sub(r"[^a-z' ]+", " ", text.lower().replace("\u2019", "'"))
+    t = re.sub(r"\s+", " ", t).strip()
+    if not t or len(t) > 60:
+        return None
+    for _ in range(3):
+        t = _TAIL.sub("", _LEAD.sub("", t))
+    if (m := _COMPLAINT.fullmatch(t)):
+        return "slower" if m.group(1).startswith(("fast", "quick")) else "faster"
+    t = re.sub(r"\s+", " ", _SOFT.sub(" ", t)).strip()
+    for pattern, intent in _COMMANDS:
+        if pattern.fullmatch(t):
+            return intent
+    return None
 
 
 def speed_command(text: str, current: float) -> float | None:
     """A spoken request to change the pace ("talk faster", "slow down", "normal speed"): the new pace, else None.
     Handled here at once; anything less plain goes to the model, which can answer with a SPEED line."""
-    t = text.strip()
-    if len(t) > 60:
+    intent = pace_intent(text)
+    if intent is None:
         return None
-    a_bit = re.search(r"\b(a (little )?bit|slightly|a little)\b", t, re.I)
-    much = re.search(r"\b(much|way|a lot|really)\b", t, re.I)
+    if intent == "normal":
+        return 1.0
+    a_bit = re.search(r"\b(a (little )?bit|slightly|a little)\b", text, re.I)
+    much = re.search(r"\b(much|way|a lot|really)\b", text, re.I)
     step = SPEED_STEP * (0.5 if a_bit else 2 if much else 1)
-    if _NORMAL.search(t):
-        new = 1.0
-    elif _FASTER.search(t):
-        new = current + step
-    elif _SLOWER.search(t):
-        new = current - step
-    else:
-        return None
+    new = current + step if intent == "faster" else current - step
     return round(max(SPEED_MIN, min(SPEED_MAX, new)), 2)
 
 
 def load_settings() -> dict:
+    """Saved settings, checked: started with the computer, a bad file must never stop it starting."""
     try:
-        return json.loads((STATE_DIR / "settings.json").read_text())
+        data = json.loads((STATE_DIR / "settings.json").read_text())
     except (OSError, ValueError):
         return {}
+    if not isinstance(data, dict):
+        return {}
+    speed = data.get("speed")
+    if isinstance(speed, bool) or not isinstance(speed, (int, float)) or speed != speed:
+        data.pop("speed", None)
+    else:
+        data["speed"] = round(clamp_speed(float(speed)), 2)
+    return data
 
 
 def save_settings(settings: dict) -> None:
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    (STATE_DIR / "settings.json").write_text(json.dumps(settings))
+    """Written whole or not at all (a temporary file, then renamed); a failed save is logged, never fatal."""
+    try:
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = STATE_DIR / "settings.json.tmp"
+        tmp.write_text(json.dumps(settings))
+        os.replace(tmp, STATE_DIR / "settings.json")
+    except OSError as e:
+        print(time.strftime("%H:%M:%S"), "could not save settings:", e, flush=True)
 
 
 class Worker:
@@ -140,6 +181,7 @@ class Assistant:
             self.worker.send(cmd="stop_speaking")
             self.reply_id += 1
             self.log("you:", question)
+            self.speaking = False
             old = self.speed
             self.set_speed(new)
             line = ("Okay, back to my normal pace." if new == 1.0 else
@@ -147,14 +189,21 @@ class Assistant:
                     "Sure, I'll slow down. How's this?")
             if new in (SPEED_MIN, SPEED_MAX) and new != 1.0:
                 line = "That's as fast as I go!" if new == SPEED_MAX else "That's as slow as I go."
-            self.reply_done, self.speaking = True, True
-            self.events.put({"event": "_say", "id": self.reply_id, "text": line})
+            # Spoken and closed at once (speak_end), so the player is not held open and listening resumes as
+            # soon as it finishes; in "think" the watchdog covers it if the speech never starts.
+            self.reply_done, self.speaking, self.said_in_reply = True, True, True
+            self.set("think", question)
+            self.progress_at = time.monotonic()
+            self.log("saying:", line)
+            self.worker.send(cmd="speak", id=self.reply_id, text=line, speed=self.speed, pitch=1.02)
+            self.worker.send(cmd="speak_end", id=self.reply_id)
             return
         self.brain.cancel()
         self.worker.send(cmd="stop_speaking")
         self.reply_id += 1
         rid = self.reply_id
         self.reply_done = False
+        self.speaking = False  # an older reply cut off mid-sentence never reports its end for this one
         self.set("think", question)
         self.log("you:", question)
         self.progress_at = time.monotonic()
@@ -162,23 +211,26 @@ class Assistant:
 
         def run() -> None:
             splitter, raw = Sentences(), [""]
+            pace_decided = [False]  # a SPEED tag counts only at the very start, before any search
             def say(pieces):
                 for s in pieces:
                     if rid == self.reply_id:
                         self.events.put({"event": "_say", "id": rid, "text": s})
             def on_text(piece: str) -> None:
-                before = raw[0]
                 raw[0] += piece
-                # A "SPEED: 1.3" line (the model was asked to change pace in other words): apply it before speaking.
-                if re.search(r"^\s*SPEED:\s*[0-9.]+\s*\n", raw[0], re.M) and not re.search(r"^\s*SPEED:\s*[0-9.]+\s*\n", before, re.M):
-                    pace = speed_in(raw[0])
+                # A "SPEED: 1.3" tag (the model was asked to change pace in other words): applied before speaking.
+                if not pace_decided[0]:
+                    pace_decided[0], pace = head_speed(raw[0])
                     if pace is not None:
                         self.events.put({"event": "_speed", "id": rid, "speed": pace})
                 say(splitter.feed(piece))
             def on_search() -> None:
+                pace_decided[0] = True  # after a search, a SPEED line could have come from a web page
                 self.events.put({"event": "_searching", "id": rid})
             try:
                 reply = self.brain.ask(question, on_text, on_search)
+                if not pace_decided[0] and (pace := finish_head_speed(raw[0])) is not None:
+                    self.events.put({"event": "_speed", "id": rid, "speed": pace})
                 say(splitter.flush())
                 self.events.put({"event": "_reply_done", "id": rid, "sources": sources(reply), "reply": reply})
             except Exception as e:  # noqa: BLE001

@@ -71,5 +71,49 @@ class Speed(unittest.TestCase):
             self.assertEqual(set(d), {"calm", "upbeat", "careful", "sorry", "curious"})
 
 
+class ReviewFixes(unittest.TestCase):
+    def test_shared_speed_cases(self):
+        import json
+        from phantom_voice.app import pace_intent
+        table = json.loads((Path(__file__).parent / "speed_cases.json").read_text())
+        for text, expected in table["cases"]:
+            self.assertEqual(pace_intent(text), expected, text)
+
+    def test_loose_tags_never_spoken(self):
+        from phantom_voice.text import sources
+        for s in ("SPEED: 1.3 Okay, faster!", "**SPEED: 1.3**\nOkay, faster!", "Speed: 1.3\nOkay, faster!"):
+            self.assertEqual(speakable(s), "Okay, faster!", s)
+        for s in ("SRC: https://a.test/x (Wikipedia)", "- SRC: https://a.test/x", "**SRC:** https://a.test/x"):
+            self.assertEqual(speakable(s), "", s)
+            self.assertEqual(sources(s), ["https://a.test/x"], s)
+
+    def test_speed_only_at_the_start(self):
+        from phantom_voice.text import finish_head_speed, head_speed
+        self.assertEqual(head_speed("SPEED: 1.3\nOkay"), (True, 1.3))
+        self.assertEqual(head_speed("SPEED: 1."), (False, None))  # the number is still arriving
+        self.assertEqual(head_speed("Sure thing.\nSPEED: 1.6\n"), (True, None))
+        self.assertEqual(finish_head_speed("SPEED: 1.3"), 1.3)  # a reply that is only the tag
+        self.assertIsNone(finish_head_speed("Sure.\nSPEED: 1.3"))
+
+    def test_settings_are_checked(self):
+        import tempfile
+        from phantom_voice import app
+        with tempfile.TemporaryDirectory() as d:
+            old, app.STATE_DIR = app.STATE_DIR, Path(d)
+            try:
+                f = Path(d) / "settings.json"
+                for text, speed in (('{"speed": 5}', 1.6), ('{"speed": "fast"}', None), ('[1, 2]', None),
+                                    ('{"speed": true}', None), ('not json', None)):
+                    f.write_text(text)
+                    self.assertEqual(app.load_settings().get("speed"), speed, text)
+                app.save_settings({"speed": 1.15})
+                self.assertEqual(app.load_settings(), {"speed": 1.15})
+                self.assertFalse((Path(d) / "settings.json.tmp").exists())
+                app.STATE_DIR = f / "sub"  # a file in the way: an OSError, logged, never raised
+                app.save_settings({"speed": 1.0})
+            finally:
+                app.STATE_DIR = old
+
+
 if __name__ == "__main__":
     unittest.main()

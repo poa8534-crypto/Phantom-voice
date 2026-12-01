@@ -228,8 +228,15 @@ class PiperEngine:
         self.label = VOICE
 
     def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0):
-        for chunk in self.voice.synthesize(text):
-            yield np.asarray(chunk.audio_float_array, dtype=np.float32)
+        # The same melody and pace as the main voice: made a little slower, then read back along the contour.
+        from piper import SynthesisConfig
+
+        curve = contour(text, pitch)
+        pace = max(0.5, min(2.0, speed / float(curve.mean())))
+        pieces = [np.asarray(c.audio_float_array, dtype=np.float32)
+                  for c in self.voice.synthesize(text, syn_config=SynthesisConfig(length_scale=1.0 / pace))]
+        if pieces:
+            yield intone(np.concatenate(pieces), curve)
 
 
 class KokoroEngine:
@@ -367,7 +374,8 @@ class Speaker:
     def interrupt(self) -> dict:
         """Stop talking now. Reports what was said and which reply it was (BEFORE anything else is announced,
         so the interface hears 'interrupted' ahead of the speech ending)."""
-        info = {"id": self.player_id or self.latest, "spoken_text": self.spoken_text()}
+        # The newest reply: the player may still hold an older id, or none yet (spoken over before it began).
+        info = {"id": max(self.player_id, self.latest), "spoken_text": self.spoken_text()}
         emit(event="interrupted", **info)
         self.stop()
         return info
@@ -399,6 +407,8 @@ class Speaker:
 
     def chime(self) -> None:
         """A short, low, soft sound: the microphone is live, you can speak."""
+        if os.environ.get("PHANTOM_VOICE_TEST_NOPLAY"):
+            return  # tests never make a sound
         import chimes
 
         target = pick_sink(self.address)
