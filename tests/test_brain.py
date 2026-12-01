@@ -48,5 +48,23 @@ class Cancel(unittest.TestCase):
         self.assertEqual(b.turns, [], "nothing unheard goes into the history")
 
 
+SEARCH = """#!/bin/sh
+cat >/dev/null
+printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"WebSearch","input":{}}}}'
+printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"text"}}}'
+printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Found it."}}}'
+printf '%s\\n' '{"type":"result","is_error":false,"result":"Found it."}'
+"""
+
+
+class Search(unittest.TestCase):
+    def test_on_search_only_when_it_really_searches(self):
+        for script, expected in ((SEARCH, 1), (FAKE, 0)):
+            f = Path(tempfile.mkdtemp()) / "claude"; f.write_text(script); f.chmod(0o755)
+            calls = []
+            Brain(str(f)).ask("hi", lambda _: None, lambda: calls.append(1))
+            self.assertEqual(len(calls), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

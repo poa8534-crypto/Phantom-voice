@@ -11,6 +11,7 @@ DOMAIN = re.compile(r"\b(?:www\.)?[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|io
 INDENTED = re.compile(r"^(?: {4,}|\t)(?![-*+]\s|\d+[.)]\s)\S.*$", re.M)
 LONG = re.compile(r"(?<![A-Za-z0-9+/_=-])(?:[A-Fa-f0-9]{16,}|[A-Za-z0-9+/_-]{28,}={0,2})(?![A-Za-z0-9+/_-])")
 SRC = re.compile(r"^\s*SRC:\s*(\S+)\s*$", re.M)
+SPEED = re.compile(r"^\s*SPEED:\s*([0-9]*\.?[0-9]+)\s*$", re.M)
 WEB_LEAD = None
 
 
@@ -18,8 +19,15 @@ def sources(reply: str) -> list[str]:
     return SRC.findall(reply)
 
 
+def speed_in(reply: str) -> float | None:
+    """The pace the model asked for with a `SPEED:` line, if any (never spoken)."""
+    m = SPEED.search(reply)
+    return max(0.7, min(1.6, float(m.group(1)))) if m else None
+
+
 def speakable(text: str) -> str:
     text = SRC.sub(" ", text)
+    text = SPEED.sub(" ", text)
     text = FENCE.sub(" ", text)
     text = re.sub(r"`([^`\n]+)`", lambda m: m.group(1) if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{1,20}", m.group(1)) else " ", text)
     text = INDENTED.sub(" ", text)

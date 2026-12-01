@@ -19,6 +19,8 @@ sys.path.insert(0, str(ROOT / "phantom_voice"))
 import worker  # noqa: E402
 
 RATE = 16000
+# What Claude Code prints when it starts a web search.
+SEARCH_LINE = """printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"WebSearch","input":{}}}}'; sleep 1"""
 
 
 def voice(k, text):
@@ -27,12 +29,12 @@ def voice(k, text):
     return x * 10 ** (-22 / 20) / float(np.sqrt(np.mean(x**2)))
 
 
-def scenario(reply: str, hang: bool = False, extra_env: dict | None = None):
+def scenario(reply: str, hang: bool = False, extra_env: dict | None = None, question: str = "What is two plus two?", search: bool = False):
     from kokoro_onnx import Kokoro
     k = Kokoro(str(worker.DATA / "kokoro" / "kokoro-v1.0.onnx"), str(worker.DATA / "kokoro" / "voices-v1.0.bin"))
     gap = np.zeros(int(1.2 * RATE), dtype=np.float32)
     audio = np.concatenate([gap, voice(k, "Hey Jarvis"), np.zeros(int(0.8 * RATE), dtype=np.float32),
-                            voice(k, "What is two plus two?"), np.zeros(int(14 * RATE), dtype=np.float32)])
+                            voice(k, question), np.zeros(int(14 * RATE), dtype=np.float32)])
     audio += (np.random.default_rng(1).standard_normal(len(audio)) * 0.0004).astype(np.float32)
     tmp = Path(tempfile.mkdtemp())
     wav, fake, args_log = tmp / "in.wav", tmp / "claude", tmp / "args"
@@ -43,6 +45,7 @@ def scenario(reply: str, hang: bool = False, extra_env: dict | None = None):
 echo "$@" > {args_log}
 cat > {tmp}/prompt
 {"sleep 100" if hang else ""}
+{SEARCH_LINE if search else ""}
 printf '%s\\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{reply}"}}}}}}'
 printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
 """)
@@ -56,6 +59,8 @@ printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
     print(out)
     prompt = (tmp / "prompt").read_text() if (tmp / "prompt").exists() else ""
     args = args_log.read_text() if args_log.exists() else ""
+    settings = tmp / "phantom-voice" / "settings.json"
+    scenario.settings = settings.read_text() if settings.exists() else ""
     return out, prompt, args
 
 
@@ -76,6 +81,16 @@ def main() -> int:
     # A hung answer: the watchdog cancels it and goes back to waiting, so it never listens on, unattended.
     hung, _, _ = scenario("never", hang=True, extra_env={"PHANTOM_VOICE_STUCK_AFTER": "6"})
     checks["a hung answer is given up"] = "no progress for 6 s; back to waiting" in hung
+    checks["no acknowledgement without a search"] = "saying (while it works)" not in out
+    # "Talk faster" is the app's own job: no question to Claude, a new pace that is kept, and a short answer.
+    fast, fast_prompt, _ = scenario("never", question="Talk faster.")
+    import json
+    kept = json.loads(scenario.settings or "{}").get("speed", 0)
+    checks["talk faster: Claude is not asked"] = fast_prompt == ""
+    checks["talk faster: new pace, said and kept"] = "speed:" in fast and "saying:" in fast and kept > 1.0
+    # A real web search: only then does it say it is looking.
+    searched, _, _ = scenario("Rust is at 1.100.\\n", search=True)
+    checks["acknowledgement when it searches"] = "saying (while it works)" in searched
     for name, ok in checks.items():
         print(("ok   " if ok else "FAIL ") + name)
     return 0 if all(checks.values()) else 1

@@ -11,19 +11,62 @@ import time
 from pathlib import Path
 
 from .brain import Brain
-from .text import Sentences, sources
+import re
+
+from .orb import mood_of
+from .text import Sentences, sources, speed_in
 
 HERE = Path(__file__).parent
 MIN_SILENCE = 0.9      # seconds of quiet that end your turn
 IDLE_AFTER = 9.0       # seconds with nobody speaking before it goes back to waiting for the wake phrase
 STUCK_AFTER = float(os.environ.get("PHANTOM_VOICE_STUCK_AFTER", 60))     # seconds thinking or speaking with no sign of progress: give up and go back to waiting
 LOG_LIMIT = 1_000_000  # bytes; the log is rotated when it grows past this
-ACK_AFTER = 2.5        # seconds of silence after a question before it says it is working on it
-ACKS = ["Let me look that up.", "One moment.", "Let me check.", "Give me a second."]
+ACKS = ["Let me look that up.", "One sec, checking.", "Let me check.", "Looking it up."]  # only while it really searches
+# How a sentence feels changes how it is said: a little quicker and higher when bright, slower and lower when sorry.
+MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.95, "sorry": 0.93, "curious": 1.0}
+MOOD_PITCH = {"calm": 1.0, "upbeat": 1.04, "careful": 0.98, "sorry": 0.97, "curious": 1.02}
+SPEED_MIN, SPEED_MAX, SPEED_STEP = 0.7, 1.6, 0.15
 RECHECK_EVERY = 10.0   # seconds between looks for a (better) microphone while waiting for the wake phrase
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "phantom-voice"
 # Phantom's own voice worker: while it runs, Phantom answers "Hey Jarvis" and this one stays quiet.
 PHANTOM_WORKER = "/ctfdeck/voice/worker.py"
+
+
+_FASTER = re.compile(r"\b(talk|speak|go|say it|read)\b.{0,20}\b(faster|quicker|quickly|fast)\b|\b(speed (it )?up|hurry up)\b", re.I)
+_SLOWER = re.compile(r"\b(talk|speak|go|say it|read)\b.{0,20}\b(slower|slowly|slow)\b|\bslow (it )?down\b", re.I)
+_NORMAL = re.compile(r"\b(normal|regular|usual|default) (speed|pace)\b|\b(talk|speak) normally\b", re.I)
+
+
+def speed_command(text: str, current: float) -> float | None:
+    """A spoken request to change the pace ("talk faster", "slow down", "normal speed"): the new pace, else None.
+    Handled here at once; anything less plain goes to the model, which can answer with a SPEED line."""
+    t = text.strip()
+    if len(t) > 60:
+        return None
+    a_bit = re.search(r"\b(a (little )?bit|slightly|a little)\b", t, re.I)
+    much = re.search(r"\b(much|way|a lot|really)\b", t, re.I)
+    step = SPEED_STEP * (0.5 if a_bit else 2 if much else 1)
+    if _NORMAL.search(t):
+        new = 1.0
+    elif _FASTER.search(t):
+        new = current + step
+    elif _SLOWER.search(t):
+        new = current - step
+    else:
+        return None
+    return round(max(SPEED_MIN, min(SPEED_MAX, new)), 2)
+
+
+def load_settings() -> dict:
+    try:
+        return json.loads((STATE_DIR / "settings.json").read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def save_settings(settings: dict) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    (STATE_DIR / "settings.json").write_text(json.dumps(settings))
 
 
 class Worker:
@@ -61,9 +104,10 @@ class Assistant:
         self.idle_at: float | None = None
         self.reply_done = True
         self.spoke_last: int | None = None
-        self.ack_at: float | None = None
-        self.ack_id = 0
         self.paused = False
+        self.speed = float(load_settings().get("speed", 1.0))
+        self.brain.speed = self.speed
+        self.said_in_reply = False  # this reply already said something, so no "let me check" now
         self.speaking = False        # a sentence of the current reply was sent and has not finished playing
         self.progress_at = time.monotonic()
         self.next_check = 0.0
@@ -83,7 +127,29 @@ class Assistant:
         self.set("wait")
 
     # -- the conversation --
+    def set_speed(self, speed: float) -> None:
+        self.speed = self.brain.speed = speed
+        save_settings({**load_settings(), "speed": speed})
+        self.log(f"speed: {speed:.2f}")
+
     def ask(self, question: str) -> None:
+        new = speed_command(question, self.speed)
+        if new is not None:
+            # Done here, at once: no need to ask the model to talk faster.
+            self.brain.cancel()
+            self.worker.send(cmd="stop_speaking")
+            self.reply_id += 1
+            self.log("you:", question)
+            old = self.speed
+            self.set_speed(new)
+            line = ("Okay, back to my normal pace." if new == 1.0 else
+                    "Sure, I'll talk faster. How's this?" if new > old else
+                    "Sure, I'll slow down. How's this?")
+            if new in (SPEED_MIN, SPEED_MAX) and new != 1.0:
+                line = "That's as fast as I go!" if new == SPEED_MAX else "That's as slow as I go."
+            self.reply_done, self.speaking = True, True
+            self.events.put({"event": "_say", "id": self.reply_id, "text": line})
+            return
         self.brain.cancel()
         self.worker.send(cmd="stop_speaking")
         self.reply_id += 1
@@ -91,18 +157,28 @@ class Assistant:
         self.reply_done = False
         self.set("think", question)
         self.log("you:", question)
-        self.ack_at = time.monotonic() + ACK_AFTER  # a person would say something rather than leave a long silence
         self.progress_at = time.monotonic()
-        self.ack_id = rid
+        self.said_in_reply = False
 
         def run() -> None:
-            splitter, speed = Sentences(), 1.0
+            splitter, raw = Sentences(), [""]
             def say(pieces):
                 for s in pieces:
                     if rid == self.reply_id:
                         self.events.put({"event": "_say", "id": rid, "text": s})
+            def on_text(piece: str) -> None:
+                before = raw[0]
+                raw[0] += piece
+                # A "SPEED: 1.3" line (the model was asked to change pace in other words): apply it before speaking.
+                if re.search(r"^\s*SPEED:\s*[0-9.]+\s*\n", raw[0], re.M) and not re.search(r"^\s*SPEED:\s*[0-9.]+\s*\n", before, re.M):
+                    pace = speed_in(raw[0])
+                    if pace is not None:
+                        self.events.put({"event": "_speed", "id": rid, "speed": pace})
+                say(splitter.feed(piece))
+            def on_search() -> None:
+                self.events.put({"event": "_searching", "id": rid})
             try:
-                reply = self.brain.ask(question, lambda piece: say(splitter.feed(piece)))
+                reply = self.brain.ask(question, on_text, on_search)
                 say(splitter.flush())
                 self.events.put({"event": "_reply_done", "id": rid, "sources": sources(reply), "reply": reply})
             except Exception as e:  # noqa: BLE001
@@ -155,18 +231,29 @@ class Assistant:
                 self.progress_at = time.monotonic()
                 if self.reply_done and not ev.get("interrupted"):
                     self.after_reply()
+        elif kind == "_speed":
+            if ev["id"] == self.reply_id:
+                self.set_speed(ev["speed"])
+        elif kind == "_searching":
+            if ev["id"] == self.reply_id and not self.said_in_reply and self.state == "think":
+                self.acks = getattr(self, "acks", 0) + 1
+                ack = ACKS[self.acks % len(ACKS)]
+                self.log("saying (while it works):", ack)
+                self.said_in_reply = self.speaking = True
+                self.worker.send(cmd="speak", id=self.reply_id, text=ack, speed=self.speed, pitch=1.0)
         elif kind == "_say":
             if ev["id"] == self.reply_id:
-                self.ack_at = None
+                self.said_in_reply = True
                 self.speaking = True
                 self.progress_at = time.monotonic()
                 self.log("saying:", ev["text"])
                 self.orb.mood(ev["text"])
-                self.worker.send(cmd="speak", id=ev["id"], text=ev["text"], speed=1.0)
+                mood = mood_of(ev["text"])
+                self.worker.send(cmd="speak", id=ev["id"], text=ev["text"],
+                                 speed=round(self.speed * MOOD_SPEED[mood], 3), pitch=MOOD_PITCH[mood])
         elif kind == "_reply_done":
             if ev["id"] == self.reply_id:
                 self.reply_done = True
-                self.ack_at = None
                 self.worker.send(cmd="speak_end", id=ev["id"])
                 for s in ev["sources"]:
                     self.log("source:", s)
@@ -177,9 +264,8 @@ class Assistant:
             if ev["id"] == self.reply_id:
                 self.log("error:", ev["message"])
                 self.reply_done = True
-                self.ack_at = None
                 self.speaking = True
-                self.worker.send(cmd="speak", id=ev["id"], text="Sorry, I could not get an answer.", speed=1.0)
+                self.worker.send(cmd="speak", id=ev["id"], text="Sorry, I couldn't get an answer.", speed=self.speed * 0.95, pitch=0.97)
                 self.worker.send(cmd="speak_end", id=ev["id"])
         elif kind == "ready":
             self.log("ready; say the wake phrase:", ev.get("wake"))
@@ -254,14 +340,6 @@ class Assistant:
                 self.handle(self.events.get_nowait())
             except queue.Empty:
                 break
-        if self.ack_at and now >= self.ack_at:
-            self.ack_at = None
-            if self.state == "think" and self.ack_id == self.reply_id:
-                self.acks = getattr(self, "acks", 0) + 1
-                ack = ACKS[self.acks % len(ACKS)]
-                self.log("saying (while it works):", ack)
-                self.speaking = True
-                self.worker.send(cmd="speak", id=self.reply_id, text=ack, speed=1.05)
         if self.state in ("think", "speak") and now - self.progress_at > STUCK_AFTER:
             # A hung answer or a reply that never played: never stay in a conversation, listening, unattended.
             self.log(f"no progress for {STUCK_AFTER:.0f} s; back to waiting for the wake phrase")
