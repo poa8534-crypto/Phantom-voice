@@ -2,7 +2,7 @@
 
 A voice assistant for Linux. Say **"Hey Jarvis"**, ask anything, hear the answer. It can search the web.
 
-![Phantom Voice](assets/phantom-voice.png)
+<img src="assets/phantom-voice.png" width="72" alt="Phantom Voice">
 
 ```
 microphone -> wake word (openWakeWord) -> voice activity (Silero) -> speech-to-text (faster-whisper)
@@ -11,6 +11,10 @@ microphone -> wake word (openWakeWord) -> voice activity (Silero) -> speech-to-t
                                                                           |
 speaker <- text-to-speech (Kokoro, Piper fallback) <- only the prose of the reply, sentence by sentence
 ```
+
+![The orb: listening, thinking, speaking](docs/orbs.png)
+
+*Blue: listening. Amber: thinking. Violet: speaking, with the sources under the answer.*
 
 ## Privacy
 

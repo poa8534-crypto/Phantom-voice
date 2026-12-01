@@ -78,7 +78,8 @@ class Orb:
         c.delete("all")
         for k, a in ((2.2, "#15122e"), (1.7, "#1d1940"), (1.35, "#2a2360")):
             if self.state != "wait":
-                c.create_oval(cx - r * k, cy - r * k, cx + r * k, cy + r * k, fill=a, outline="")
+                g = min(r * k, 82)  # never past the window's edge
+                c.create_oval(cx - g, cy - g, cx + g, cy + g, fill=a, outline="")
         c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=color, outline="")
         self.level *= 0.88
 
