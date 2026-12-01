@@ -28,6 +28,7 @@ class Brain:
         self.keep = history
         self.proc: subprocess.Popen | None = None
         self.cancelled = threading.Event()
+        self.lock = threading.Lock()  # one question at a time; a newer one cancels the older first
 
     def available(self) -> bool:
         return shutil.which(self.program) is not None
@@ -47,7 +48,11 @@ class Brain:
 
     def ask(self, question: str, on_text: Callable[[str], None]) -> str:
         """Returns the full reply. Raises RuntimeError on failure; returns what was written if cancelled."""
-        self.cancelled.clear()
+        with self.lock:
+            cancelled = self.cancelled = threading.Event()  # this question's own flag: a newer one cannot clear it
+            return self._ask(question, on_text, cancelled)
+
+    def _ask(self, question, on_text, cancelled) -> str:
         cmd = [self.program, "-p", "--safe-mode", "--tools", "WebSearch", "--allowedTools", "WebSearch",
                "--strict-mcp-config", "--no-session-persistence", "--system-prompt", SYSTEM,
                "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
@@ -56,6 +61,8 @@ class Brain:
             self.proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, text=True, start_new_session=True)
             p = self.proc
+            if cancelled.is_set():  # cancelled while it was starting
+                os.killpg(p.pid, signal.SIGKILL)
             threading.Thread(target=lambda: (p.stdin.write(self.prompt(question)), p.stdin.close()), daemon=True).start()
             err: list[str] = []
             threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True).start()
@@ -77,8 +84,9 @@ class Brain:
                 elif v.get("type") == "result":
                     final = v
             p.wait()
-        if self.cancelled.is_set():
-            self.turns.append((question, written + " (interrupted)"))
+        if cancelled.is_set():
+            if written:
+                self.turns.append((question, written + " (interrupted)"))
             return written
         if not final or final.get("is_error"):
             raise RuntimeError((final or {}).get("result") or "".join(err).strip()[:200] or "no answer")

@@ -877,6 +877,24 @@ class Listener:
         self.lock = threading.Lock()
         self.utt = Utterance()
 
+    def recheck(self) -> None:
+        """While waiting for the wake phrase: open the microphone if there was none (at login PipeWire or the headset
+        may not be ready yet), or move to a better one that has appeared (a headset connected later)."""
+        if os.environ.get("PHANTOM_VOICE_TEST_AUDIO"):
+            return
+        alive = bool(self.thread and self.thread.is_alive())
+        if alive and self.mode != "wake":
+            return  # never in the middle of a conversation
+        picked = pick_source()
+        if not picked:
+            return
+        if not alive:
+            self.start("wake")
+        elif picked[0] != self.source and rank_source(picked[0]) < rank_source(self.source or ""):
+            emit(event="source_changed", name=picked[0])
+            self.stop()
+            self.start("wake")
+
     def start(self, mode: str = "talk") -> None:
         if mode == "wake" and self.wake is None:
             emit(event="error", message="the wake word engine is not installed")  # never fall into talk mode by accident
@@ -1201,6 +1219,8 @@ def serve() -> None:
                 listener.start("talk")
             elif cmd in ("arm", "rearm"):
                 listener.start("wake")
+            elif cmd == "recheck":
+                listener.recheck()
             elif cmd == "disarm":
                 listener.stop()
             elif cmd == "stop":

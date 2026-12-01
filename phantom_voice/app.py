@@ -16,7 +16,10 @@ from .text import Sentences, sources
 HERE = Path(__file__).parent
 MIN_SILENCE = 0.9      # seconds of quiet that end your turn
 IDLE_AFTER = 9.0       # seconds with nobody speaking before it goes back to waiting for the wake phrase
-COLORS = {"wait": "#2a2748", "listen": "#4aa8ff", "think": "#ffb454", "speak": "#9d8cff"}
+RECHECK_EVERY = 10.0   # seconds between looks for a (better) microphone while waiting for the wake phrase
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "phantom-voice"
+# Phantom's own voice worker: while it runs, Phantom answers "Hey Jarvis" and this one stays quiet.
+PHANTOM_WORKER = "/ctfdeck/voice/worker.py"
 
 
 class Worker:
@@ -56,6 +59,9 @@ class Assistant:
         self.spoke_last: int | None = None
         self.ack_at: float | None = None
         self.ack_id = 0
+        self.paused = False
+        self.next_check = 0.0
+        self.restarts: list[float] = []
 
     # -- helpers --
     def set(self, state: str, caption: str = "") -> None:
@@ -162,14 +168,32 @@ class Assistant:
             self.log("ready; say the wake phrase:", ev.get("wake"))
             if self.barge_in:
                 self.worker.send(cmd="barge_in", on=True, force=True)
-            self.to_wake()
+            if self.phantom_running():
+                self.paused = True
+                self.log("Phantom's voice is on: staying quiet until it stops")
+                self.set("wait")
+            else:
+                self.to_wake()
         elif kind == "error":
             self.log("worker:", ev.get("message"))
         elif kind == "mic_lost":
             self.log("the microphone was lost")
+        elif kind == "source_changed":
+            self.log("switching microphone to", ev.get("name"))
         elif kind == "worker_exit":
-            self.log("the voice worker stopped")
-            self.orb.quit()
+            # Started with the computer, so nobody is watching: start it again, but not in a tight loop.
+            now = time.monotonic()
+            self.restarts = [t for t in self.restarts if now - t < 600] + [now]
+            if len(self.restarts) > 5:
+                self.log("the voice worker keeps stopping; giving up (see the log above)")
+                self.orb.quit()
+                return
+            self.log("the voice worker stopped; starting it again")
+            self.brain.cancel()
+            self.reply_id += 1
+            self.set("wait")
+            time.sleep(2)
+            self.worker = Worker(self.events)
 
     def after_reply(self) -> None:
         self.worker.send(cmd="discard")
@@ -177,8 +201,37 @@ class Assistant:
         self.idle_at = time.monotonic() + IDLE_AFTER
         self.set("listen")
 
+    @staticmethod
+    def phantom_running() -> bool:
+        """A Python process running Phantom's voice worker (not, say, an editor with the file open)."""
+        for proc in Path("/proc").iterdir():
+            if not proc.name.isdigit():
+                continue
+            try:
+                argv = (proc / "cmdline").read_bytes().split(b"\0")
+            except OSError:
+                continue
+            if len(argv) > 1 and "python" in Path(argv[0].decode(errors="replace")).name \
+                    and argv[1].decode(errors="replace").endswith(PHANTOM_WORKER):
+                return True
+        return False
+
     def tick(self) -> None:
         now = time.monotonic()
+        if now >= self.next_check and self.state == "wait":
+            self.next_check = now + RECHECK_EVERY / 3
+            busy = self.phantom_running()
+            if busy and not self.paused:
+                self.paused = True
+                self.log("Phantom's voice is on: staying quiet until it stops")
+                self.worker.send(cmd="disarm")
+            elif not busy and self.paused:
+                self.paused = False
+                self.log("Phantom's voice is off: listening for the wake phrase again")
+                self.to_wake()
+            elif not busy and now >= getattr(self, "next_recheck", 0.0):
+                self.next_recheck = now + RECHECK_EVERY
+                self.worker.send(cmd="recheck")
         while True:
             try:
                 self.handle(self.events.get_nowait())
@@ -201,14 +254,46 @@ class Assistant:
         self.worker.send(cmd="quit")
 
 
+def single_instance() -> bool:
+    """Only one copy listens: started with the computer and again from the menu must not answer twice."""
+    import fcntl
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    global _LOCK
+    _LOCK = open(STATE_DIR / "lock", "w")
+    try:
+        fcntl.flock(_LOCK, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except OSError:
+        return False
+
+
+def log_to_file_if_unattended() -> None:
+    """Started with the computer there is no terminal: keep a log (the last two megabytes)."""
+    if sys.stdout.isatty() and "--log" not in sys.argv:
+        return
+    log = STATE_DIR / "phantom-voice.log"
+    if log.exists() and log.stat().st_size > 1_000_000:
+        log.replace(log.with_suffix(".log.1"))
+    f = open(log, "a", buffering=1)
+    os.dup2(f.fileno(), 1)
+    os.dup2(f.fileno(), 2)
+    sys.stdout = sys.stderr = f
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(prog="phantom-voice", description=__doc__)
     ap.add_argument("--no-orb", action="store_true", help="no window, only the terminal")
     ap.add_argument("--barge-in", action="store_true", help="let you interrupt while it speaks (use a headset)")
+    ap.add_argument("--log", action="store_true", help="write to ~/.local/state/phantom-voice/phantom-voice.log (used when started with the computer)")
     ap.add_argument("--selftest", action="store_true", help="check the voice chain without a microphone")
     args = ap.parse_args()
     if args.selftest:
         return subprocess.call([sys.executable, str(HERE / "worker.py"), "--selftest"])
+    if not single_instance():
+        print("Phantom Voice is already running.", file=sys.stderr)
+        return 0
+    if args.log:
+        log_to_file_if_unattended()
     brain = Brain()
     if not brain.available():
         print("Claude Code (`claude`) is needed for answers: https://claude.com/claude-code", file=sys.stderr)

@@ -33,8 +33,15 @@ Needs Linux with PipeWire (`pw-record`, `pw-play`, `wpctl`), Python 3.11+, GTK 3
 ./install.sh
 ```
 
-No sudo. About 1.2 GB (a private Python environment and the models). Then start **Phantom Voice** from the
-application menu, or run `phantom-voice`.
+No sudo. About 1.2 GB (a private Python environment and the models). It then **starts by itself when you log in**
+(`~/.config/autostart/phantom-voice.desktop`; delete that file to stop it). Only one copy ever runs.
+
+- No microphone yet at login, or a headset connected later: it looks again every 10 seconds while waiting and moves
+  to the headset.
+- If the voice worker stops, it is started again (up to 5 times in 10 minutes).
+- While [Phantom](https://github.com/poa8534-crypto/Phantom)'s own voice is on, it stays quiet, so "Hey Jarvis" is
+  answered once.
+- Log: `~/.local/state/phantom-voice/phantom-voice.log`.
 
 ## Use
 

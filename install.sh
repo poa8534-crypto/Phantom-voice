@@ -39,12 +39,17 @@ Version=1.0
 Name=Phantom Voice
 GenericName=Voice assistant
 Comment=Say "Hey Jarvis" and ask anything. Speech runs on this computer; answers come from Claude with web search.
-Exec=$HOME/.local/bin/phantom-voice
+Exec=$HOME/.local/bin/phantom-voice --log
 Icon=phantom-voice
 Terminal=false
-Categories=Utility;Audio;
+Categories=Utility;
 Keywords=voice;assistant;jarvis;phantom;
 StartupNotify=false
 DESKTOP
+# Start with the computer (log in), after the desktop and sound have had a moment to come up.
+mkdir -p "$HOME/.config/autostart"
+sed -e 's/^StartupNotify=false/StartupNotify=false\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=8/' \
+    "$HOME/.local/share/applications/phantom-voice.desktop" > "$HOME/.config/autostart/phantom-voice.desktop"
 command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" || true
-echo "Installed. Search for Phantom Voice in your application menu, or run: phantom-voice"
+echo "Installed. It starts by itself when you log in; to start it now: phantom-voice --log &"
+echo "To stop it starting with the computer: rm ~/.config/autostart/phantom-voice.desktop"

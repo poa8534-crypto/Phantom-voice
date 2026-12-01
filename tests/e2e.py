@@ -47,7 +47,7 @@ printf '%s\\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","
 printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
 """)
     fake.chmod(0o755)
-    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_CLAUDE=str(fake))
+    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_CLAUDE=str(fake), XDG_STATE_HOME=str(tmp))
     py = os.environ.get("PHANTOM_VOICE_PYTHON", sys.executable)
     try:
         out = subprocess.run([py, "-m", "phantom_voice", "--no-orb"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=25).stdout
