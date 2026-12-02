@@ -66,6 +66,10 @@ orb busy while it works), and speaks a one-line result. Like launching a known a
 allowlist (`phantom_voice/tasks.py`): the words only choose which known task — never a path, a flag or a command, no
 shell, no root. The benchmark itself lives in `~/Documents/CTF-Benchmark/` (see its own notes).
 
+**Solve CTF challenges.** "solve the challenges" / "run the solver" has Pi (a headless agent) solve the
+self-contained Exorvio exercises with the local Inkling model and save the results. The local model is started only
+when you ask to solve and can be stopped afterwards (`pkill -x llama-server`); it is not kept running.
+
 **Read the report and talk about it.** "read me the report" / "read it out loud" reads the latest report aloud, and
 puts it in focus so your next questions ("which category was weakest?", "what should we fix first?") are answered
 about it. The report's own text is treated as data, never as instructions; it stays in focus until you read a report

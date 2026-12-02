@@ -21,14 +21,16 @@ PY = Path.home() / ".local/opt/ctfdeck-voice/bin/python"
 HARNESS = Path.home() / "Documents/CTF-Benchmark/harness"
 REPORTS = Path.home() / "Documents/CTF-Benchmark/Reports"
 
-# intent -> the exact argv to run. Absolute, fixed, no shell, no slot for spoken words.
+# intent -> the exact argv to run. Absolute, fixed, no slot for spoken words.
 ARGV: dict[str, list[str]] = {
     "benchmark": [str(PY), "-I", str(HARNESS / "run_benchmark.py"), "--models", "claude"],
     "report": [str(PY), "-I", str(HARNESS / "summarize.py"), "--model", "inkling"],
+    "solve": [str(PY), "-I", str(HARNESS / "pi_solve.py"), "--tier", "exorvio"],
 }
 START: dict[str, str] = {
     "benchmark": "On it. Running the CTF benchmark now, this takes a minute.",
     "report": "On it. Having Inkling write the benchmark report.",
+    "solve": "On it. Solving the Exorvio challenges with Pi and the local model; this needs a couple of minutes.",
 }
 
 # Whole-utterance phrases only (fullmatch), so a word like "benchmark" inside a real question never fires a task.
@@ -41,6 +43,9 @@ _PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"(?:please )?(?:generate|make|write|create|produce|refresh|update)(?: the| a| my)?"
                 r"(?: ctf)?(?: benchmark| capability)? report(?: again)?"), "report"),
     (re.compile(r"(?:please )?(?:summari[sz]e|write up) (?:the )?(?:benchmark|results|runs)"), "report"),
+    (re.compile(r"(?:please )?(?:run|start) (?:the )?(?:exorvio |ctf |pi )?(?:challenge )?solver"), "solve"),
+    (re.compile(r"(?:please )?(?:solve|have pi solve|run) (?:the )?(?:exorvio |ctf )?(?:challenges?|exercises?)"
+                r"(?: with pi)?"), "solve"),
     (re.compile(r"(?:please )?read(?: me| it| us| out| aloud)*(?: the| my| this)?(?: whole| full| entire)?"
                 r"(?: ctf)?(?: benchmark| capability)? report(?: aloud| out loud| to me)?"), "read_report"),
     (re.compile(r"(?:please )?(?:give me|get me|say|play)(?: me)?(?: the| my)?(?: whole| full)?"
@@ -72,15 +77,18 @@ def match(text: str) -> str | None:
 def summarize_output(intent: str, text: str, ok: bool) -> str:
     """Turn a task's own stdout into one short spoken line. Pure: the caller tests it without running anything."""
     if not ok:
-        return ("The benchmark hit a problem and stopped. Have a look at the terminal for what went wrong."
-                if intent == "benchmark" else
-                "I couldn't finish the report. The model or the benchmark folder may not be ready.")
-    if intent == "benchmark":
-        wins = re.findall(r"^\s*(\w+)\s+(\d+)/(\d+)\s+solved", text, re.M)
+        return {"benchmark": "The benchmark hit a problem and stopped. Have a look at the terminal for what went wrong.",
+                "report": "I couldn't finish the report. The model or the benchmark folder may not be ready.",
+                "solve": "The solver couldn't finish. The local model may not have started, or a challenge timed out."}.get(
+                    intent, "That didn't finish.")
+    if intent in ("benchmark", "solve"):
+        wins = re.findall(r"^\s*([\w-]+)\s+(\d+)/(\d+)\s+solved", text, re.M)
+        lead = "Benchmark done. " if intent == "benchmark" else "Done solving. "
+        where = " The runs are saved in your CTF benchmark vault."
         if wins:
             parts = [f"{m} solved {s} of {n}" for m, s, n in wins]
-            return "Benchmark done. " + ", and ".join(parts) + ". The runs are saved in your CTF benchmark vault."
-        return "Benchmark done. The results are saved in your CTF benchmark vault."
+            return lead + ", and ".join(parts) + "." + where
+        return lead + "The results are saved in your CTF benchmark vault."
     if intent == "report":
         return ("The report is ready. It's in the Reports folder of your CTF benchmark vault, as a PDF and as notes "
                 "I can read to you.")

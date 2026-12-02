@@ -24,6 +24,12 @@ class Match(unittest.TestCase):
                   "refresh the benchmark report", "summarize the benchmark", "summarise the results"):
             self.assertEqual(tasks.match(t), "report", t)
 
+    def test_solve_phrases(self):
+        for t in ("run the solver", "start the exorvio solver", "run the ctf solver", "run the challenge solver",
+                  "solve the challenges", "solve the exorvio challenges", "solve the ctf challenges",
+                  "have pi solve the challenges", "solve the exercises", "jarvis, solve the challenges"):
+            self.assertEqual(tasks.match(t), "solve", t)
+
     def test_read_report_phrases(self):
         for t in ("read me the report", "read the report", "read me the whole report", "read the full report",
                   "read me the benchmark report", "read the report out loud", "read it to me", "read it out loud",
@@ -67,9 +73,14 @@ class Summaries(unittest.TestCase):
         self.assertIn("claude solved 9 of 10", line)
         self.assertIn("inkling solved 4 of 10", line)
 
+    def test_solve_summary_reads_the_tally(self):
+        line = tasks.summarize_output("solve", "summary:\n  pi-inkling  1/1 solved\n", ok=True)
+        self.assertIn("pi-inkling solved 1 of 1", line)
+
     def test_failure_lines_are_honest(self):
         self.assertIn("problem", tasks.summarize_output("benchmark", "", ok=False).lower())
         self.assertIn("couldn't", tasks.summarize_output("report", "", ok=False).lower())
+        self.assertIn("couldn't", tasks.summarize_output("solve", "", ok=False).lower())
 
     def test_report_success_points_at_the_vault(self):
         self.assertIn("report", tasks.summarize_output("report", "pdf: /x\n", ok=True).lower())
