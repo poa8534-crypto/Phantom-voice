@@ -1,0 +1,344 @@
+{
+ "axuse_commit": "c7f2fa4c5ef04fc899d0bdf91cf90f3ade8d8f52",
+ "note": "tools/list of the installed axuse (DISPLAY=:0, AT-SPI up, no plugins)",
+ "tools": [
+  {
+   "name": "ax_open",
+   "properties": [
+    "backend",
+    "cdp_url",
+    "executable_path",
+    "headless",
+    "lang",
+    "profile_dir",
+    "proxy",
+    "proxy_bypass",
+    "settle_ms",
+    "timezone",
+    "url"
+   ]
+  },
+  {
+   "name": "ax_open_many",
+   "properties": [
+    "backend",
+    "cdp_url",
+    "close_after",
+    "excerpt_chars",
+    "executable_path",
+    "headless",
+    "lang",
+    "proxy",
+    "proxy_bypass",
+    "settle_ms",
+    "timezone",
+    "urls"
+   ]
+  },
+  {
+   "name": "ax_navigate",
+   "properties": [
+    "settle_ms",
+    "tab_id",
+    "url"
+   ]
+  },
+  {
+   "name": "ax_go",
+   "properties": [
+    "delta",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_tabs",
+   "properties": []
+  },
+  {
+   "name": "ax_observe",
+   "properties": [
+    "find",
+    "max_chars",
+    "max_nodes",
+    "mode",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_click",
+   "properties": [
+    "button",
+    "count",
+    "human",
+    "modifiers",
+    "settle_ms",
+    "state_id",
+    "tab_id",
+    "target"
+   ]
+  },
+  {
+   "name": "ax_fill",
+   "properties": [
+    "fields",
+    "human",
+    "settle_ms",
+    "state_id",
+    "submit",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_upload",
+   "properties": [
+    "paths",
+    "ref",
+    "settle_ms",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_hover",
+   "properties": [
+    "settle_ms",
+    "state_id",
+    "tab_id",
+    "target"
+   ]
+  },
+  {
+   "name": "ax_type",
+   "properties": [
+    "human",
+    "replace",
+    "settle_ms",
+    "state_id",
+    "submit",
+    "tab_id",
+    "target",
+    "text"
+   ]
+  },
+  {
+   "name": "ax_press",
+   "properties": [
+    "combo",
+    "platform",
+    "settle_ms",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_scroll",
+   "properties": [
+    "amount",
+    "direction",
+    "dx",
+    "dy",
+    "settle_ms",
+    "tab_id",
+    "target",
+    "until"
+   ]
+  },
+  {
+   "name": "ax_select",
+   "properties": [
+    "ref",
+    "settle_ms",
+    "state_id",
+    "tab_id",
+    "value"
+   ]
+  },
+  {
+   "name": "ax_drag",
+   "properties": [
+    "from",
+    "settle_ms",
+    "steps",
+    "tab_id",
+    "to"
+   ]
+  },
+  {
+   "name": "ax_screenshot",
+   "properties": [
+    "budget_bytes",
+    "crop",
+    "quality",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_element_info",
+   "properties": [
+    "tab_id",
+    "x",
+    "y"
+   ]
+  },
+  {
+   "name": "ax_evaluate",
+   "properties": [
+    "expression",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_wait_for",
+   "properties": [
+    "expression",
+    "selector",
+    "tab_id",
+    "text",
+    "timeout_ms"
+   ]
+  },
+  {
+   "name": "ax_events",
+   "properties": [
+    "after_sequence",
+    "limit",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_dialog",
+   "properties": [
+    "answer",
+    "prompt_text",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_close",
+   "properties": [
+    "browser",
+    "tab_id"
+   ]
+  },
+  {
+   "name": "ax_desktop_screenshot",
+   "properties": [
+    "budget_bytes",
+    "h",
+    "quality",
+    "w",
+    "x",
+    "y"
+   ]
+  },
+  {
+   "name": "ax_desktop_screen_info",
+   "properties": []
+  },
+  {
+   "name": "ax_desktop_click",
+   "properties": [
+    "button",
+    "double",
+    "interval_ms",
+    "x",
+    "y"
+   ]
+  },
+  {
+   "name": "ax_desktop_type",
+   "properties": [
+    "text"
+   ]
+  },
+  {
+   "name": "ax_desktop_press",
+   "properties": [
+    "combo"
+   ]
+  },
+  {
+   "name": "ax_desktop_scroll",
+   "properties": [
+    "dx",
+    "dy"
+   ]
+  },
+  {
+   "name": "ax_desktop_windows",
+   "properties": []
+  },
+  {
+   "name": "ax_desktop_activate",
+   "properties": [
+    "hwnd",
+    "pid",
+    "title",
+    "window_id"
+   ]
+  },
+  {
+   "name": "ax_desktop_drag",
+   "properties": [
+    "from",
+    "interval_ms",
+    "steps",
+    "to"
+   ]
+  },
+  {
+   "name": "ax_desktop_ax_snapshot",
+   "properties": [
+    "front",
+    "max_depth",
+    "max_nodes",
+    "name",
+    "pid"
+   ]
+  },
+  {
+   "name": "ax_desktop_ax_click",
+   "properties": [
+    "fallback_to_coords",
+    "front",
+    "name",
+    "pid",
+    "ref"
+   ]
+  },
+  {
+   "name": "ax_desktop_ax_set",
+   "properties": [
+    "front",
+    "name",
+    "pid",
+    "ref",
+    "value"
+   ]
+  },
+  {
+   "name": "ax_desktop_ax_read",
+   "properties": [
+    "front",
+    "name",
+    "pid",
+    "ref"
+   ]
+  },
+  {
+   "name": "ax_solve_captcha",
+   "properties": [
+    "deadline_ms",
+    "headless",
+    "lang",
+    "max_attempts",
+    "provider",
+    "proxy",
+    "timezone",
+    "url"
+   ]
+  },
+  {
+   "name": "ax_plugins",
+   "properties": []
+  }
+ ]
+}

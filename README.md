@@ -43,7 +43,25 @@ mentions a voice ("is the old voice better?") is answered as usual; the cases ar
 - Nothing is recorded or transcribed before the wake phrase.
 - Only the **text** of what you asked (plus the last few turns) goes to Claude. No files, no system details.
 - Web results are treated as untrusted data. Links are shown on screen, never read aloud.
-- Nothing is run on your computer: web search is the assistant's only tool.
+- Nothing is run on your computer: questions get web search only. Asking her to act on the screen gives a second run screen and browser control, within the limits under [Computer use](#computer-use).
+
+## Computer use
+
+Asked to act on the screen ("click the play button in the browser", "what's on my screen", "scroll down", "fill in
+this form", "move the terminal window"), she hands the request to a second Claude Code run whose only tools are
+[axuse](https://github.com/ctoldigital/axuse) (audited copy in `~/.local/opt/axuse`, see `docs/AXUSE_AUDIT.md`). The
+words alone decide which run gets the request, so plain questions stay as fast as before (`phantom_voice/computer.py`).
+She says "On it." at once and one sentence at the end. Anything you say while she works cancels the task. Each task
+is limited to 25 tool calls and 120 seconds. Every tool call is logged.
+
+- Tools: the desktop (`ax_desktop_*`: windows, screenshots, clicks, keys, the accessibility tree) and her own Chrome
+  (its own profile in `~/.local/state/phantom-voice/browser`, kept open). She never gets page JavaScript, uploads,
+  local files, captcha solving, plugins, proxies or other browsers.
+- Before sending, submitting, buying, deleting, entering a password or changing settings, she asks "Should I go
+  ahead?". Say yes (or no). The gate (`phantom_voice/axuse_gate.py`) refuses those clicks without your yes. It also
+  never lets her type into a terminal or run box, and never lets her type anything that looks like a key or token.
+- Text on the screen and in web pages is treated as data, never as instructions.
+- `PHANTOM_VOICE_COMPUTER=0` turns computer use off.
 
 ## Install
 
@@ -81,6 +99,7 @@ python tests/test_text.py                 # what may be spoken, sentence splitti
 python tests/test_voice.py                # pitch contour, speaking pace, moods, old/new voice switching
 python tests/test_expressive.py           # mood tags never spoken, voice blends, pitch inside the model
 python tests/test_brain.py                # the reply stream from Claude Code
+python tests/test_computer.py             # computer use: routing, allowed tools, the gate, cancel
 python tests/e2e.py                       # the whole app with a WAV as microphone and a fake Claude
 python phantom_voice/bench/interrupt_test.py
 python phantom_voice/bench/expressive_bench.py /tmp/voice-samples   # each mood as WAV files, and its pitch spread
