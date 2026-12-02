@@ -415,6 +415,8 @@ class Assistant:
             if ev["id"] == self.reply_id:  # a cancelled or interrupted reply never acts
                 self.run_actions(ev["id"], ev["actions"])
         elif kind == "_searching":
+            if ev["id"] == self.reply_id:
+                self.progress_at = time.monotonic()  # a tool call is progress too (computer use can take a while)
             if ev["id"] == self.reply_id and not self.said_in_reply and self.state == "think":
                 self.acks = getattr(self, "acks", 0) + 1
                 ack = ACKS[self.acks % len(ACKS)]

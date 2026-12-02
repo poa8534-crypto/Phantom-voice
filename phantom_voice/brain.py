@@ -60,7 +60,8 @@ class Brain:
     def system(self) -> str:
         return SYSTEM.replace("{tags}", TAGS if self.voice != "classic" else "").replace("{speed}", f"{self.speed:.2f}")
 
-    def __init__(self, program: str = os.environ.get("PHANTOM_VOICE_CLAUDE", "claude"), history: int = 6) -> None:
+    def __init__(self, program: str = os.environ.get("PHANTOM_VOICE_CLAUDE", "claude"), history: int = 6,
+                 computer: bool | None = None) -> None:
         self.program = program
         self.turns: list[tuple[str, str]] = []
         self.keep = history
@@ -68,6 +69,14 @@ class Brain:
         self.cancelled = threading.Event()
         self.lock = threading.Lock()  # one question at a time; a newer one cancels the older first
         self.generation = 0  # bumped by cancel(): a question asked before the bump never starts
+        # Computer use (computer.py): requests to act on the screen go to a second Claude with the axuse tools.
+        # On by default when axuse is installed; PHANTOM_VOICE_COMPUTER=0 turns it off.
+        self.computer = None
+        if computer is None:
+            computer = os.environ.get("PHANTOM_VOICE_COMPUTER", "1") != "0"
+        if computer:
+            from .computer import Computer
+            self.computer = Computer.for_brain(self)
 
     def available(self) -> bool:
         return shutil.which(self.program) is not None
@@ -75,6 +84,8 @@ class Brain:
     def cancel(self) -> None:
         self.generation += 1
         self.cancelled.set()
+        if self.computer is not None:
+            self.computer.kill()
         p = self.proc
         if p and p.poll() is None:
             try:
@@ -93,15 +104,23 @@ class Brain:
             if self.generation != asked_in:  # cancelled while it waited for the one before it
                 return ""
             cancelled = self.cancelled = threading.Event()  # this question's own flag: a newer one cannot clear it
+            if self.computer is not None and self.computer.wants(question):
+                return self.computer.run(question, on_text, cancelled, on_search)
             return self._ask(question, on_text, cancelled, on_search)
 
+    def command(self, cwd: str) -> list[str]:
+        return [self.program, "-p", "--safe-mode", "--tools", "WebSearch", "--allowedTools", "WebSearch",
+                "--strict-mcp-config", "--no-session-persistence", "--system-prompt", self.system(),
+                "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
+
+    def on_event(self, event: dict) -> None:
+        """Every line Claude streams, parsed (computer.py logs its tool calls from here)."""
+
     def _ask(self, question, on_text, cancelled, on_search=lambda: None) -> str:
-        cmd = [self.program, "-p", "--safe-mode", "--tools", "WebSearch", "--allowedTools", "WebSearch",
-               "--strict-mcp-config", "--no-session-persistence", "--system-prompt", self.system(),
-               "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
         written, final = "", None
         self.final_only = False  # True while the reply is handed over whole, not streamed (see below)
         with tempfile.TemporaryDirectory(prefix="phantom-voice-") as cwd:
+            cmd = self.command(cwd)
             self.proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                          stderr=subprocess.PIPE, text=True, start_new_session=True)
             p = self.proc
@@ -115,6 +134,7 @@ class Brain:
                     v = json.loads(line)
                 except ValueError:
                     continue
+                self.on_event(v)
                 if v.get("type") == "stream_event":
                     ev = v["event"]
                     block = ev.get("content_block") or {}
