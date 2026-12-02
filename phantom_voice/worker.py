@@ -892,7 +892,7 @@ class WakeWord:
 
     phrase = "hey jarvis"
     CHUNK = 1280  # 80 ms at 16 kHz: what the model takes at a time
-    THRESHOLD = float(os.environ.get("PHANTOM_VOICE_WAKE_THRESHOLD", "0.4"))
+    THRESHOLD = float(os.environ.get("PHANTOM_VOICE_WAKE_THRESHOLD", "0.55"))
     HITS = 2  # chunks in a row above the threshold: one blip is not a call...
     FIRE_NOW = 0.65  # ...unless it is a clear one: a quick "hey jarvis", or just "jarvis", can peak for a single chunk
 

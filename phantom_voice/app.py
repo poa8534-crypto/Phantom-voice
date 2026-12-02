@@ -225,6 +225,14 @@ class Assistant:
     def log(self, *a) -> None:
         print(time.strftime("%H:%M:%S"), *a, flush=True)
 
+    def dismiss(self) -> None:
+        """Esc: stop whatever she is saying or doing and go back to waiting for the wake phrase."""
+        self.log("closed with Esc")
+        self.brain.cancel()
+        self.reply_id += 1
+        self.worker.send(cmd="stop_speaking")
+        self.to_wake()
+
     def to_wake(self) -> None:
         self.worker.send(cmd="rearm")
         self.finish_at = self.idle_at = None
@@ -629,6 +637,8 @@ class Assistant:
             elif not busy and now >= getattr(self, "next_recheck", 0.0):
                 self.next_recheck = now + RECHECK_EVERY
                 self.worker.send(cmd="recheck")
+        if self.state != "wait" and self.orb.take_esc():
+            self.dismiss()
         while True:
             try:
                 self.handle(self.events.get_nowait())

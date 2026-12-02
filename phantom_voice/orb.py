@@ -3,6 +3,7 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -27,6 +28,7 @@ class NoOrb:
     done = False
 
     def show(self, state, caption=""): pass
+    def take_esc(self): return False
     def pulse(self, level): pass
     def sources(self, urls): pass
     def mood(self, sentence): pass
@@ -40,13 +42,33 @@ class NoOrb:
 
 class Orb(NoOrb):
     def __init__(self) -> None:
-        self.proc = subprocess.Popen(["/usr/bin/python3", str(HERE / "orb_window.py")], stdin=subprocess.PIPE, text=True, bufsize=1)
+        self.esc = False  # Esc was pressed while the orb was showing
+        self.proc = self._start()
         self.msg = {"state": "listening", "visible": False, "mood": "calm"}
         self.wait_since: float | None = None
         self.last_level = 0.0
         self.last_sent = 0.0
         self.dead = False
         self.restarted: list[float] = []
+
+    def _start(self):
+        proc = subprocess.Popen(["/usr/bin/python3", str(HERE / "orb_window.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+
+        def read() -> None:
+            for line in proc.stdout:
+                try:
+                    if json.loads(line).get("event") == "esc":
+                        self.esc = True
+                except ValueError:
+                    pass
+
+        threading.Thread(target=read, daemon=True).start()
+        return proc
+
+    def take_esc(self) -> bool:
+        """True once per press of Esc."""
+        pressed, self.esc = self.esc, False
+        return pressed
 
     def _send(self, obj) -> None:
         try:
@@ -98,7 +120,7 @@ class Orb(NoOrb):
             return
         self.restarted.append(now)
         print(time.strftime("%H:%M:%S"), "the orb window stopped; starting it again", flush=True)
-        self.proc = subprocess.Popen(["/usr/bin/python3", str(HERE / "orb_window.py")], stdin=subprocess.PIPE, text=True, bufsize=1)
+        self.proc = self._start()
         self.dead = False
         self._push()
 
