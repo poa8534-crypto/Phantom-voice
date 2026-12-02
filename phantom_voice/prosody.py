@@ -23,7 +23,8 @@ import numpy as np
 MOODS = ("calm", "upbeat", "careful", "sorry", "curious")
 
 # Per mood: the donor voice for the melody half, how much of it, and the pitch spread inside the model.
-# Chosen by measuring pitch spread (see bench/expressive_bench.py); every donor ships in voices-v1.0.bin.
+# The donor was chosen by measuring pitch spread (it widens it and keeps her pitch level); the weights and
+# spreads are starting values to tune by ear (bench/expressive_bench.py). Every donor ships in voices-v1.0.bin.
 MOOD_STYLE: dict[str, tuple[str, float]] = {
     "calm": ("af_heart", 0.35),
     "upbeat": ("af_heart", 0.7),
