@@ -162,6 +162,27 @@ class Gate(unittest.TestCase):
         ok.learn(page)
         self.assertIsNone(ok.check("ax_click", {"target": {"ref": "e2"}})[0])
 
+    def test_captcha_is_handed_to_the_owner_never_solved(self):
+        from phantom_voice.axuse_gate import FORBIDDEN, CAPTCHA
+        # The solver tool stays forbidden whatever the owner approves.
+        self.assertIn("ax_solve_captcha", FORBIDDEN)
+        page = ('- checkbox "I\'m not a robot" [ref=c1]\n- iframe "reCAPTCHA" [ref=c2]\n'
+                '- textbox "Type the characters you see" [ref=c3]\n- button "Next video" [ref=e4]')
+        # Seeing a captcha is remembered, and even an approved task must get the owner's yes to touch the widget.
+        p = self.policy(max_calls=99)
+        p.learn(page)
+        self.assertTrue(p.captcha)
+        for name, args in (("ax_click", {"target": {"ref": "c1"}}),
+                           ("ax_type", {"target": {"ref": "c3"}, "text": "ab12"})):
+            why = p.check(name, args)[0]
+            self.assertIsNotNone(why, (name, args))
+            self.assertIn("Should I go ahead?", why)
+        # A plain control on the same page still needs no yes.
+        self.assertIsNone(p.check("ax_click", {"target": {"ref": "e4"}})[0])
+        # Even with the owner's spoken yes, the solver tool itself is never allowed.
+        ok = self.policy(max_calls=99, approved=True)
+        self.assertIsNotNone(ok.check("ax_solve_captcha", {})[0])
+
     def test_the_gate_process_filters_tools_and_refuses_calls(self):
         """The real gate, in front of a fake axuse that lists every real tool and echoes calls."""
         d = Path(tempfile.mkdtemp())

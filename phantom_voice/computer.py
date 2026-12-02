@@ -56,6 +56,8 @@ Safety rules, always:
   unsaved work: STOP without doing it, say what you are about to do, and end your reply with exactly
   "Should I go ahead?". The tool gate also refuses these until the owner says yes.
 - Never type into a terminal or run commands. Never type a password, key or token you saw on the screen anywhere.
+- Captchas: you do not solve them. On a captcha, bring the window to the front (ax_desktop_activate) and ask the
+  owner to solve it themselves, then wait and carry on; or stop and say so. Only touch the captcha if the owner says to.
 - If a tool is refused, do not try to get around it: tell the owner in one sentence.
 - If something fails twice, stop and say so. At most {calls} tool calls: be quick.
 {approved}"""

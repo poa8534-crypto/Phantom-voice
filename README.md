@@ -82,6 +82,8 @@ is limited to 25 tool calls and 120 seconds. Every tool call is logged.
 - Tools: the desktop (`ax_desktop_*`: windows, screenshots, clicks, keys, the accessibility tree) and her own Chrome
   (its own profile in `~/.local/state/phantom-voice/browser`, kept open). She never gets page JavaScript, uploads,
   local files, captcha solving, plugins, proxies or other browsers.
+- Captchas: she does not solve them (no third-party solver, no plugin). On a captcha she brings the window to the
+  front and asks you to solve it yourself; she only touches the captcha widget if you say yes.
 - Before sending, submitting, buying, deleting, entering a password or changing settings, she asks "Should I go
   ahead?". Say yes (or no). The gate (`phantom_voice/axuse_gate.py`) refuses those clicks without your yes. It also
   never lets her type into a terminal or run box, and never lets her type anything that looks like a key or token.

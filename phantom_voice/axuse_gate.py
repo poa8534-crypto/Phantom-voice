@@ -60,6 +60,17 @@ COMMIT = re.compile(
     r"|sign in|signin|log ?in|sign up|register|password|passcode|pin code|confirm|post|publish|transfer|unsubscribe"
     r"|reply|tweet|share|apply|save changes|install|format|reset|wipe|subscribe|donate|accept)\b", re.I)
 PASSWORD = re.compile(r"password|passcode|passphrase|\bpin\b|secret|one-time code|2fa|otp\b", re.I)
+# A captcha on the page. Phantom never solves one itself (no third-party solver, no plugin): it hands the page to
+# the owner to solve in their own visible window. Touching the widget still needs the owner's spoken yes.
+CAPTCHA = re.compile(
+    r"recaptcha|hcaptcha|turnstile|captcha|cf-chl|challenge-form|i'?m not a robot|are you (?:a )?human"
+    r"|verify (?:that )?you(?:'re| are)?(?: a)? human|prove you(?:'re| are)? human|select all (?:images|squares)"
+    r"|type the (?:characters|text|letters|code|word)|enter the (?:characters|code|text)(?: (?:you see|shown|above))?", re.I)
+CAPTCHA_NOTE = (
+    "[Phantom] A captcha is on this page. Phantom does not solve captchas. If getting past it is needed, bring the "
+    "window to the front with ax_desktop_activate and ask the owner to solve it themselves in one short line, then "
+    "wait and carry on; otherwise stop and tell the owner. Never click a captcha checkbox, tile or image, and never "
+    "type into a captcha, without the owner's spoken yes.")
 SECRET = re.compile(
     r"-----BEGIN [A-Z ]*(?:PRIVATE KEY|CERTIFICATE)|\bsk-[A-Za-z0-9_-]{16,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bAKIA[0-9A-Z]{16}"
     r"|\bxox[abpr]-[A-Za-z0-9-]{10,}|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|\b[A-Fa-f0-9]{32,}\b"
@@ -76,12 +87,15 @@ class Policy:
 
     def __init__(self, max_calls: int = 25, approved: bool = False, active_window=None) -> None:
         self.max_calls, self.approved, self.calls = max_calls, approved, 0
+        self.captcha = False  # a captcha has been seen on the page in this task
         self.refs: dict[str, str] = {}  # ref -> the text it was shown with (its role, name, value)
         self.active_window = active_window or active_window_class
 
     # -- what was on screen --
     def learn(self, text: str) -> None:
         """Remember what each ref was shown as, from an observation (text lines) or an AT-SPI snapshot (JSON)."""
+        if CAPTCHA.search(text):
+            self.captcha = True
         for line in text.splitlines():
             for m in REF_LINE.finditer(line):
                 self.refs[m.group(1)] = line.strip()[:300]
@@ -157,6 +171,10 @@ class Policy:
         def target_ref(key="target"):
             t = args.get(key)
             return t.get("ref") if isinstance(t, dict) else None
+        if name == "ax_click" and CAPTCHA.search(self.shown(target_ref())):
+            return "Touching a captcha (Phantom does not solve captchas; the owner does)"
+        if name == "ax_desktop_ax_click" and CAPTCHA.search(self.shown(args.get("ref"))):
+            return "Touching a captcha (Phantom does not solve captchas; the owner does)"
         if name == "ax_click" and COMMIT.search(self.shown(target_ref())):
             return f"Clicking {self.shown(target_ref())!r}"
         if name == "ax_desktop_ax_click" and COMMIT.search(self.shown(args.get("ref"))):
@@ -168,6 +186,8 @@ class Policy:
                 if isinstance(f, dict) and PASSWORD.search(self.shown(f.get("ref"))):
                     return "Entering a password or code"
         if name == "ax_type":
+            if CAPTCHA.search(self.shown(target_ref())):
+                return "Typing into a captcha (the owner solves captchas, not Phantom)"
             if PASSWORD.search(self.shown(target_ref())):
                 return "Entering a password or code"
             if args.get("submit") and COMMIT.search(self.shown(target_ref())):
@@ -263,9 +283,12 @@ def main() -> int:
                 res["instructions"] = ("axuse: desktop control (ax_desktop_*) and a separate Chrome (ax_*) via "
                                        "accessibility snapshots with element refs ([ref=e7]).")
             if method == "tools/call" and isinstance(res, dict):
+                before = policy.captcha
                 for block in res.get("content") or []:
                     if block.get("type") == "text":
                         policy.learn(block.get("text", ""))
+                if policy.captcha and not before:  # first sight of a captcha in this result: tell Claude to hand off
+                    res.setdefault("content", []).append({"type": "text", "text": CAPTCHA_NOTE})
             send_up(msg)
         os._exit(0)  # axuse is gone: so is the gate
 
