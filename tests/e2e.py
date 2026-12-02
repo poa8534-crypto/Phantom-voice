@@ -97,6 +97,11 @@ def main() -> int:
     checks["mood tags are never spoken"] = (any("Two plus two is four!" in l for l in lines)
                                             and not any(t in l for l in lines for t in ("[", "upbeat", "curious", "calm")))
     checks["a tagged source is still shown"] = "source: https://example.org/math" in tagged
+    # "Use the old voice" is the app's own job too: switched at once, kept, and said in the old voice.
+    old_voice, old_prompt, _ = scenario("never", question="Use the old voice.")
+    checks["old voice: Claude is not asked"] = old_prompt == ""
+    checks["old voice: switched, said and kept"] = ("voice: classic" in old_voice and "saying: Okay, this is my old voice." in old_voice
+                                                   and json.loads(scenario.settings or "{}").get("voice") == "classic")
     for name, ok in checks.items():
         print(("ok   " if ok else "FAIL ") + name)
     return 0 if all(checks.values()) else 1

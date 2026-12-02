@@ -19,10 +19,12 @@ Commands, on stdin:
     {"cmd": "stop"}                   close the microphone
     {"cmd": "finish"}                 the turn is over: transcribe what was recorded
     {"cmd": "discard"}                it was noise: throw the recording away
-    {"cmd": "speak", "text": "...", "id": 7, "speed": 1.0, "pitch": 1.0, "mood": "calm"}   one sentence of reply 7
-                                      (pace 0.7 to 1.6, pitch 0.9 to 1.1, mood optional: calm, upbeat, careful, sorry,
-                                      curious); all sentences of a reply share one player; each sentence gets a natural
-                                      pitch contour, and with Kokoro its mood's melody (prosody.py)
+    {"cmd": "speak", "text": "...", "id": 7, "speed": 1.0, "pitch": 1.0, "mood": "calm", "style": "expressive"}
+                                      one sentence of reply 7 (pace 0.7 to 1.6, pitch 0.9 to 1.1, mood optional: calm,
+                                      upbeat, careful, sorry, curious); all sentences of a reply share one player; each
+                                      sentence gets a natural pitch contour. style "expressive" (the default): with Kokoro
+                                      its mood's melody (prosody.py); "classic": the earlier voice, her own style and the
+                                      contour added afterwards
     {"cmd": "speak_end", "id": 7}             the last sentence of reply 7 has been sent
     {"cmd": "stop_speaking"}
     {"cmd": "barge_in", "on": true}   allow interrupting while it speaks (use headphones)
@@ -229,7 +231,7 @@ class PiperEngine:
         self.rate = int(self.voice.config.sample_rate)
         self.label = VOICE
 
-    def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0, mood: str | None = None):
+    def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0, mood: str | None = None, style: str = "expressive"):
         # The same melody and pace as the main voice: made a little slower, then read back along the contour.
         from piper import SynthesisConfig
 
@@ -253,6 +255,8 @@ class KokoroEngine:
         import prosody
 
         model, voices = DATA / "kokoro" / "kokoro-v1.0.onnx", DATA / "kokoro" / "voices-v1.0.bin"
+        self.paths = (str(model), str(voices))
+        self.stock: Kokoro | None = None  # the unpatched model, for the classic voice: made when first needed
         self.pitch_inside = False
         self.feeds: dict[str, np.ndarray] = {}
         self.lock = threading.Lock()
@@ -262,7 +266,7 @@ class KokoroEngine:
             self.pitch_inside = True
         except Exception as e:  # noqa: BLE001 - any surprise: the stock model, pitch shaped afterwards as before
             emit(event="error", message=f"pitch inside the voice model is not available ({e}); shaping it afterwards")
-            self.model = Kokoro(str(model), str(voices))
+            self.model = self.stock = Kokoro(str(model), str(voices))
         # Her timbre stays; the melody of each mood leans toward a livelier stock voice.
         self.styles = prosody.mood_voices(self.model.voices, KOKORO_VOICE)
         self.prosody = prosody
@@ -290,7 +294,10 @@ class KokoroEngine:
         k.sess, k.voices, k.tokenizer = Session(), np.load(str(voices)), Tokenizer(None)
         return k
 
-    def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0, mood: str | None = None):
+    def synth(self, text: str, speed: float = 1.0, pitch: float = 1.0, mood: str | None = None, style: str = "expressive"):
+        if style == "classic":
+            yield from self.synth_classic(text, speed, pitch)
+            return
         mood = self.prosody.mood_name(mood)
         curve = contour(text, pitch)  # how the pitch moves through the sentence, around the mood's own level
         style = self.styles[mood]
@@ -306,6 +313,21 @@ class KokoroEngine:
         # the pitch along the contour and gives back the pace.
         mean = float(curve.mean())
         samples, rate = self.model.create(text, voice=style, speed=max(0.5, min(2.0, speed / mean)), lang="en-us")
+        self.rate = int(rate)
+        yield intone(np.asarray(samples, dtype=np.float32), curve)
+
+    def synth_classic(self, text: str, speed: float = 1.0, pitch: float = 1.0):
+        """The earlier voice, exactly: the stock model, her own style, and the melody added afterwards: the sentence
+        is made a little slower and then read back at a varying rate, which moves the pitch along the contour and
+        gives back the pace. (The patched model is not used: even at neutral settings its output is not identical.)"""
+        from kokoro_onnx import Kokoro
+
+        with self.lock:
+            if self.stock is None:
+                self.stock = Kokoro(*self.paths)
+        curve = contour(text, pitch)
+        mean = float(curve.mean())
+        samples, rate = self.stock.create(text, voice=KOKORO_VOICE, speed=max(0.5, min(2.0, speed / mean)), lang="en-us")
         self.rate = int(rate)
         yield intone(np.asarray(samples, dtype=np.float32), curve)
 
@@ -365,7 +387,7 @@ class Speaker:
     def __init__(self) -> None:
         self.engine = load_engine()
         self.rate = int(self.engine.rate)
-        self.queue: queue.Queue[tuple[int, str, float, float, str | None] | None] = queue.Queue()  # waiting to be made
+        self.queue: queue.Queue[tuple[int, str, float, float, str | None, str] | None] = queue.Queue()  # waiting to be made
         self.ready: queue.Queue[tuple[int, str, list]] = queue.Queue(maxsize=2)  # made, waiting to be played
         self.lock = threading.RLock()
         self.making = False
@@ -391,13 +413,15 @@ class Speaker:
 
     # --- what the owner of this object calls -----------------------------------------------------
 
-    def say(self, speech_id: int, text: str, speed: float = 1.0, pitch: float = 1.0, mood: str | None = None) -> None:
+    def say(self, speech_id: int, text: str, speed: float = 1.0, pitch: float = 1.0, mood: str | None = None,
+            style: str = "expressive") -> None:
         with self.lock:
             # A sentence of a reply that was already stopped must not start talking again.
             if speech_id <= self.floor:
                 return
             self.latest = max(self.latest, speech_id)
-            self.queue.put((speech_id, text, min(1.6, max(0.7, speed)), min(1.1, max(0.9, pitch)), mood))
+            self.queue.put((speech_id, text, min(1.6, max(0.7, speed)), min(1.1, max(0.9, pitch)), mood,
+                            "classic" if style == "classic" else "expressive"))
 
     def end(self, speech_id: int) -> None:
         """The last sentence of this reply has been handed over; the player may close when it has played it."""
@@ -479,13 +503,13 @@ class Speaker:
             item = self.queue.get()
             if item is None:
                 return
-            sid, text, speed, pitch, mood = item
+            sid, text, speed, pitch, mood, style = item
             if sid <= self.floor:
                 continue
             self.making = True
             try:
                 chunks: list | None = []
-                for chunk in self.engine.synth(text, speed, pitch, mood):
+                for chunk in self.engine.synth(text, speed, pitch, mood, style):
                     if sid <= self.floor:
                         chunks = None
                         break
@@ -1326,7 +1350,7 @@ def serve() -> None:
                 if text:
                     mood = msg.get("mood")
                     speaker.say(int(msg.get("id", 0)), text[:1500], float(msg.get("speed", 1.0)), float(msg.get("pitch", 1.0)),
-                                mood if isinstance(mood, str) else None)
+                                mood if isinstance(mood, str) else None, str(msg.get("style", "expressive")))
             elif cmd == "speak_end":
                 speaker.end(int(msg.get("id", 0)))
             elif cmd == "stop_speaking":

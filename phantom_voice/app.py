@@ -27,6 +27,11 @@ ACKS = ["Let me look that up.", "One sec, checking.", "Let me check.", "Looking 
 # fallback for a reply without tags. The worker also gives each mood its own melody (see prosody.py).
 MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.96, "sorry": 0.93, "curious": 1.0}
 MOOD_PITCH = {"calm": 1.0, "upbeat": 1.06, "careful": 0.985, "sorry": 0.95, "curious": 1.03}
+# The classic voice (the one before the mood tags): its own mood values, the mood guessed from the words, her own
+# style and the melody added afterwards (worker.py). Kept so the two can be compared; "use the old voice".
+CLASSIC_MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.95, "sorry": 0.93, "curious": 1.0}
+CLASSIC_MOOD_PITCH = {"calm": 1.0, "upbeat": 1.04, "careful": 0.98, "sorry": 0.97, "curious": 1.02}
+VOICES = ("expressive", "classic")
 SPEED_MIN, SPEED_MAX, SPEED_STEP = 0.7, 1.6, 0.15
 RECHECK_EVERY = 10.0   # seconds between looks for a (better) microphone while waiting for the wake phrase
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "phantom-voice"
@@ -59,14 +64,22 @@ def sentence_mood(tagged: str | None, text: str) -> str:
     return tagged if tagged in MOOD_SPEED else mood_of(text)
 
 
-def pace_intent(text: str) -> str | None:
-    """'faster', 'slower' or 'normal' when the utterance is a pace command, else None."""
+def _command_words(text: str) -> str | None:
+    """The utterance in plain lowercase words without polite openings and endings, or None when too long."""
     t = re.sub(r"[^a-z' ]+", " ", text.lower().replace("\u2019", "'"))
     t = re.sub(r"\s+", " ", t).strip()
     if not t or len(t) > 60:
         return None
     for _ in range(3):
         t = _TAIL.sub("", _LEAD.sub("", t))
+    return t
+
+
+def pace_intent(text: str) -> str | None:
+    """'faster', 'slower' or 'normal' when the utterance is a pace command, else None."""
+    t = _command_words(text)
+    if t is None:
+        return None
     if (m := _COMPLAINT.fullmatch(t)):
         return "slower" if m.group(1).startswith(("fast", "quick")) else "faster"
     t = re.sub(r"\s+", " ", _SOFT.sub(" ", t)).strip()
@@ -74,6 +87,38 @@ def pace_intent(text: str) -> str | None:
         if pattern.fullmatch(t):
             return intent
     return None
+
+
+# A voice change, the same way: only when the WHOLE utterance asks for it ("use the old voice", "new voice").
+# A question about a voice ("is the old voice better?") goes to the model. Cases: tests/voice_cases.json.
+_OLD = r"(?:old|older|original|classic|previous|first|earlier)"
+_NEW = r"(?:new|newer|expressive|lively|livelier)"
+_TO = (r"(?:(?:i want|i'd like|let's|lets|let me hear|give me|bring back|try|use|switch|change|go|swap|put on|turn on)"
+       r"(?: back)?(?: to)? |back to )?(?:the |your |my |that )?")
+_AGAIN = r"(?: again| back| instead| on| for now)?"
+_VOICE_COMMANDS = [
+    (re.compile(rf"{_TO}{_OLD} voice{_AGAIN}"), "classic"),
+    (re.compile(rf"{_TO}{_NEW} voice{_AGAIN}"), "expressive"),
+    (re.compile(r"(?:switch|swap|change) (?:your )?voices?|(?:use |try |switch to |go to )?(?:the |your )?other voice"), "toggle"),
+]
+
+
+def voice_intent(text: str) -> str | None:
+    """'classic', 'expressive' or 'toggle' when the utterance is a voice-change command, else None."""
+    t = _command_words(text)
+    if t is None:
+        return None
+    for pattern, intent in _VOICE_COMMANDS:
+        if pattern.fullmatch(t):
+            return intent
+    return None
+
+
+def mood_tone(voice: str, mood: str) -> tuple[float, float]:
+    """(pace factor, pitch) for a mood in that voice."""
+    if voice == "classic":
+        return CLASSIC_MOOD_SPEED[mood], CLASSIC_MOOD_PITCH[mood]
+    return MOOD_SPEED[mood], MOOD_PITCH[mood]
 
 
 def speed_command(text: str, current: float) -> float | None:
@@ -104,6 +149,8 @@ def load_settings() -> dict:
         data.pop("speed", None)
     else:
         data["speed"] = round(clamp_speed(float(speed)), 2)
+    if data.get("voice") not in VOICES:
+        data.pop("voice", None)
     return data
 
 
@@ -154,8 +201,10 @@ class Assistant:
         self.reply_done = True
         self.spoke_last: int | None = None
         self.paused = False
-        self.speed = float(load_settings().get("speed", 1.0))
+        settings = load_settings()
+        self.speed = float(settings.get("speed", 1.0))
         self.brain.speed = self.speed
+        self.voice = self.brain.voice = settings.get("voice", "expressive")
         self.said_in_reply = False  # this reply already said something, so no "let me check" now
         self.speaking = False        # a sentence of the current reply was sent and has not finished playing
         self.progress_at = time.monotonic()
@@ -181,30 +230,65 @@ class Assistant:
         save_settings({**load_settings(), "speed": speed})
         self.log(f"speed: {speed:.2f}")
 
+    def set_voice(self, voice: str) -> None:
+        self.voice = self.brain.voice = voice
+        save_settings({**load_settings(), "voice": voice})
+        self.log("voice:", voice)
+
+    def speak(self, rid: int, text: str, mood: str | None, speed: float | None = None, pitch: float | None = None) -> None:
+        """One sentence in the current voice; speed and pitch from the mood unless given."""
+        if mood is not None:
+            pace, tone = mood_tone(self.voice, mood)
+            speed = round(self.speed * pace, 3) if speed is None else speed
+            pitch = tone if pitch is None else pitch
+        self.worker.send(cmd="speak", id=rid, text=text, speed=self.speed if speed is None else speed,
+                         pitch=1.0 if pitch is None else pitch, style=self.voice,
+                         **({"mood": mood} if mood is not None and self.voice != "classic" else {}))
+
+    def answer_at_once(self, question: str, change) -> None:
+        """A command the app handles itself (pace, voice): what was going on stops, `change()` is applied and
+        returns the line to say, which is spoken and closed at once (speak_end), so the player is not held open and
+        listening resumes as soon as it finishes; in "think" the watchdog covers it if the speech never starts."""
+        self.brain.cancel()
+        self.worker.send(cmd="stop_speaking")
+        self.reply_id += 1
+        self.log("you:", question)
+        self.speaking = False
+        line = change()
+        self.reply_done, self.speaking, self.said_in_reply = True, True, True
+        self.set("think", question)
+        self.progress_at = time.monotonic()
+        self.log("saying:", line)
+        if self.voice == "classic":
+            self.speak(self.reply_id, line, None, self.speed, 1.02)  # as the classic voice always said it
+        else:
+            self.speak(self.reply_id, line, "upbeat", self.speed)
+        self.worker.send(cmd="speak_end", id=self.reply_id)
+
     def ask(self, question: str) -> None:
         new = speed_command(question, self.speed)
         if new is not None:
             # Done here, at once: no need to ask the model to talk faster.
-            self.brain.cancel()
-            self.worker.send(cmd="stop_speaking")
-            self.reply_id += 1
-            self.log("you:", question)
-            self.speaking = False
-            old = self.speed
-            self.set_speed(new)
-            line = ("Okay, back to my normal pace." if new == 1.0 else
-                    "Sure, I'll talk faster. How's this?" if new > old else
-                    "Sure, I'll slow down. How's this?")
-            if new in (SPEED_MIN, SPEED_MAX) and new != 1.0:
-                line = "That's as fast as I go!" if new == SPEED_MAX else "That's as slow as I go."
-            # Spoken and closed at once (speak_end), so the player is not held open and listening resumes as
-            # soon as it finishes; in "think" the watchdog covers it if the speech never starts.
-            self.reply_done, self.speaking, self.said_in_reply = True, True, True
-            self.set("think", question)
-            self.progress_at = time.monotonic()
-            self.log("saying:", line)
-            self.worker.send(cmd="speak", id=self.reply_id, text=line, speed=self.speed, pitch=MOOD_PITCH["upbeat"], mood="upbeat")
-            self.worker.send(cmd="speak_end", id=self.reply_id)
+            def change() -> str:
+                old = self.speed
+                self.set_speed(new)
+                if new in (SPEED_MIN, SPEED_MAX) and new != 1.0:
+                    return "That's as fast as I go!" if new == SPEED_MAX else "That's as slow as I go."
+                return ("Okay, back to my normal pace." if new == 1.0 else
+                        "Sure, I'll talk faster. How's this?" if new > old else
+                        "Sure, I'll slow down. How's this?")
+            self.answer_at_once(question, change)
+            return
+        if (want := voice_intent(question)) is not None:
+            # "Use the old voice": switched at once, and said in the voice just chosen.
+            def change() -> str:
+                voice = want if want != "toggle" else ("classic" if self.voice == "expressive" else "expressive")
+                already = voice == self.voice
+                self.set_voice(voice)
+                if voice == "classic":
+                    return "This is already my old voice." if already else "Okay, this is my old voice."
+                return "This is already my new voice!" if already else "Okay, this is my new voice!"
+            self.answer_at_once(question, change)
             return
         self.brain.cancel()
         self.worker.send(cmd="stop_speaking")
@@ -300,17 +384,17 @@ class Assistant:
                 ack = ACKS[self.acks % len(ACKS)]
                 self.log("saying (while it works):", ack)
                 self.said_in_reply = self.speaking = True
-                self.worker.send(cmd="speak", id=self.reply_id, text=ack, speed=self.speed, pitch=1.0, mood="calm")
+                self.speak(self.reply_id, ack, "calm", self.speed, 1.0)
         elif kind == "_say":
             if ev["id"] == self.reply_id:
                 self.said_in_reply = True
                 self.speaking = True
                 self.progress_at = time.monotonic()
                 self.log("saying:", ev["text"])
-                mood = sentence_mood(ev.get("mood"), ev["text"])
+                # The classic voice guesses the mood from the words, as it always did.
+                mood = sentence_mood(ev.get("mood") if self.voice != "classic" else None, ev["text"])
                 self.orb.mood(mood)
-                self.worker.send(cmd="speak", id=ev["id"], text=ev["text"], mood=mood,
-                                 speed=round(self.speed * MOOD_SPEED[mood], 3), pitch=MOOD_PITCH[mood])
+                self.speak(ev["id"], ev["text"], mood)
         elif kind == "_reply_done":
             if ev["id"] == self.reply_id:
                 self.reply_done = True
@@ -325,8 +409,10 @@ class Assistant:
                 self.log("error:", ev["message"])
                 self.reply_done = True
                 self.speaking = True
-                self.worker.send(cmd="speak", id=ev["id"], text="Sorry, I couldn't get an answer.", mood="sorry",
-                                 speed=round(self.speed * MOOD_SPEED["sorry"], 3), pitch=MOOD_PITCH["sorry"])
+                if self.voice == "classic":
+                    self.speak(ev["id"], "Sorry, I couldn't get an answer.", None, self.speed * 0.95, 0.97)
+                else:
+                    self.speak(ev["id"], "Sorry, I couldn't get an answer.", "sorry")
                 self.worker.send(cmd="speak_end", id=ev["id"])
         elif kind == "ready":
             self.log("ready; say the wake phrase:", ev.get("wake"))

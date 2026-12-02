@@ -28,6 +28,15 @@ spoken. The mood sets the orb's colour and how the sentence is said, with the sa
 A tag can only change how one sentence sounds, so one that came from a web page through the answer does no harm.
 Without tags, the mood is guessed from the words. See `phantom_voice/prosody.py`.
 
+### Old voice or new voice
+
+The voice above is the new one (`expressive`, the default). The earlier one (`classic`: the mood guessed from the
+words, her own style, the melody added after the voice model) is kept so you can compare. Switch by saying, as the
+whole sentence, "use the old voice", "go back to your old voice", "classic voice", "old voice", or "use the new
+voice", "switch to the new voice", "new voice", or "switch voices". She answers in the voice just chosen ("Okay, this
+is my old voice."), and keeps it (`voice` in `~/.local/state/phantom-voice/settings.json`). A question that only
+mentions a voice ("is the old voice better?") is answered as usual; the cases are in `tests/voice_cases.json`.
+
 ## Privacy
 
 - Your voice never leaves this computer: wake word, listening, transcription and speaking are all local.
@@ -69,12 +78,13 @@ Settings (environment variables): `PHANTOM_VOICE_TTS=piper`, `PHANTOM_VOICE_KOKO
 
 ```
 python tests/test_text.py                 # what may be spoken, sentence splitting
-python tests/test_voice.py                # pitch contour, speaking pace, moods
+python tests/test_voice.py                # pitch contour, speaking pace, moods, old/new voice switching
 python tests/test_expressive.py           # mood tags never spoken, voice blends, pitch inside the model
 python tests/test_brain.py                # the reply stream from Claude Code
 python tests/e2e.py                       # the whole app with a WAV as microphone and a fake Claude
 python phantom_voice/bench/interrupt_test.py
 python phantom_voice/bench/expressive_bench.py /tmp/voice-samples   # each mood as WAV files, and its pitch spread
+python phantom_voice/bench/compare_voices.py ~/Music/phantom-voice-compare   # the same replies in the old and new voice
 ```
 
 Derived from the voice assistant in [Phantom](https://github.com/poa8534-crypto/Phantom).
