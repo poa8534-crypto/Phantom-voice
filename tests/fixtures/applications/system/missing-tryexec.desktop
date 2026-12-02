@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Ghost App
+TryExec=/nonexistent/ghost-app
+Exec=/nonexistent/ghost-app
+Type=Application

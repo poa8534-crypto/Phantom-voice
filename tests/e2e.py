@@ -50,7 +50,7 @@ printf '%s\\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","
 printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
 """)
     fake.chmod(0o755)
-    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_CLAUDE=str(fake), XDG_STATE_HOME=str(tmp), **(extra_env or {}))
+    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_TEST_NOLAUNCH="1", PHANTOM_VOICE_CLAUDE=str(fake), XDG_STATE_HOME=str(tmp), **(extra_env or {}))
     py = os.environ.get("PHANTOM_VOICE_PYTHON", sys.executable)
     try:
         out = subprocess.run([py, "-m", "phantom_voice", "--no-orb"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=25).stdout
@@ -102,6 +102,17 @@ def main() -> int:
     checks["old voice: Claude is not asked"] = old_prompt == ""
     checks["old voice: switched, said and kept"] = ("voice: classic" in old_voice and "saying: Okay, this is my old voice." in old_voice
                                                    and json.loads(scenario.settings or "{}").get("voice") == "classic")
+    # "Open Firefox" is the app's own job: no question to Claude, the app started (here only logged), said in a few words.
+    opened, open_prompt, _ = scenario("never", question="Open Firefox.")
+    checks["open firefox: Claude is not asked"] = open_prompt == ""
+    checks["open firefox: launched and said"] = ("would run: gtk-launch firefox-esr" in opened
+                                                 and any("saying:" in l and "Firefox" in l for l in opened.splitlines()))
+    # Anything less plain goes to Claude, which may start its reply with an ACTION line: done, and never spoken.
+    acted, _, _ = scenario("ACTION: open_app firefox\\n[upbeat] Opening Firefox for you!\\n",
+                           question="Open something I can browse the web with.")
+    checks["ACTION line: done"] = "would run: gtk-launch firefox-esr" in acted
+    checks["ACTION line: never spoken"] = ("saying: Opening Firefox for you!" in acted
+                                           and not any("saying" in l and "ACTION" in l for l in acted.splitlines()))
     for name, ok in checks.items():
         print(("ok   " if ok else "FAIL ") + name)
     return 0 if all(checks.values()) else 1

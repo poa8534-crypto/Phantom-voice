@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=burpsuite
+Exec=burpsuite
+Type=Application
+Terminal=false
+Categories=kali-web-vulnerability-scanning;kali-reconnaissance

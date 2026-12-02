@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Phantom
+GenericName=CTF assistant
+Exec=/home/user/.local/bin/phantom
+Type=Application
+Categories=Utility;

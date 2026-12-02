@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Mousepad
+GenericName=Text Editor
+Keywords=text;editor;notepad;
+Exec=mousepad %U
+Type=Application
+Categories=Utility;TextEditor;GTK;

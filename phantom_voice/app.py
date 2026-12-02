@@ -13,8 +13,9 @@ from pathlib import Path
 import re
 
 from .brain import Brain
+from .desktop import MAX_ACTIONS, Desktop, check as check_action
 from .orb import mood_of
-from .text import Sentences, clamp_speed, finish_head_speed, head_speed, sources
+from .text import Sentences, action_lines, clamp_speed, finish_head_speed, head_actions, head_speed, sources
 
 HERE = Path(__file__).parent
 MIN_SILENCE = 0.9      # seconds of quiet that end your turn
@@ -210,6 +211,8 @@ class Assistant:
         self.progress_at = time.monotonic()
         self.next_check = 0.0
         self.restarts: list[float] = []
+        self.desktop = Desktop(log=self.log)  # open apps, volume, ... (desktop.py)
+        self.acted: tuple[int | None, int] = (None, 0)  # (reply, how many ACTION lines it started with)
 
     # -- helpers --
     def set(self, state: str, caption: str = "") -> None:
@@ -245,7 +248,7 @@ class Assistant:
                          pitch=1.0 if pitch is None else pitch, style=self.voice,
                          **({"mood": mood} if mood is not None and self.voice != "classic" else {}))
 
-    def answer_at_once(self, question: str, change) -> None:
+    def answer_at_once(self, question: str, change, mood: str = "upbeat") -> None:
         """A command the app handles itself (pace, voice): what was going on stops, `change()` is applied and
         returns the line to say, which is spoken and closed at once (speak_end), so the player is not held open and
         listening resumes as soon as it finishes; in "think" the watchdog covers it if the speech never starts."""
@@ -255,6 +258,8 @@ class Assistant:
         self.log("you:", question)
         self.speaking = False
         line = change()
+        if isinstance(line, tuple):  # (line, mood): how this one is said
+            line, mood = line
         self.reply_done, self.speaking, self.said_in_reply = True, True, True
         self.set("think", question)
         self.progress_at = time.monotonic()
@@ -262,7 +267,7 @@ class Assistant:
         if self.voice == "classic":
             self.speak(self.reply_id, line, None, self.speed, 1.02)  # as the classic voice always said it
         else:
-            self.speak(self.reply_id, line, "upbeat", self.speed)
+            self.speak(self.reply_id, line, mood, self.speed)
         self.worker.send(cmd="speak_end", id=self.reply_id)
 
     def ask(self, question: str) -> None:
@@ -290,6 +295,13 @@ class Assistant:
                 return "This is already my new voice!" if already else "Okay, this is my new voice!"
             self.answer_at_once(question, change)
             return
+        if (act := self.desktop.parse(question)) is not None:
+            # "Open firefox", "volume up": done here, at once, and said in a few words (honestly when it failed).
+            def change():
+                ok, line = self.desktop.do(act)
+                return line, "upbeat" if ok else "sorry"
+            self.answer_at_once(question, change)
+            return
         self.brain.cancel()
         self.worker.send(cmd="stop_speaking")
         self.reply_id += 1
@@ -304,6 +316,13 @@ class Assistant:
         def run() -> None:
             splitter, raw = Sentences(), [""]
             pace_decided = [False]  # a SPEED tag counts only at the very start, before any search
+            acts_decided = [False]  # ACTION lines too: only at the very start, before any search
+            def act(final: bool = False) -> None:
+                decided, found = head_actions(raw[0], final)
+                if decided or final:
+                    acts_decided[0] = True
+                    if found:
+                        self.events.put({"event": "_actions", "id": rid, "actions": found})
             def say(pieces):
                 for mood, s in pieces:
                     if rid == self.reply_id:
@@ -315,14 +334,26 @@ class Assistant:
                     pace_decided[0], pace = head_speed(raw[0])
                     if pace is not None:
                         self.events.put({"event": "_speed", "id": rid, "speed": pace})
+                if not acts_decided[0]:
+                    if self.brain.final_only:  # the reply was not streamed: maybe after a search, so no actions
+                        acts_decided[0] = True
+                    else:
+                        act()
                 say(splitter.feed_tagged(piece))
             def on_search() -> None:
                 pace_decided[0] = True  # after a search, a SPEED line could have come from a web page
+                if not acts_decided[0]:  # the finished ACTION lines written before the search still count
+                    _, found = head_actions(raw[0])
+                    acts_decided[0] = True
+                    if found:
+                        self.events.put({"event": "_actions", "id": rid, "actions": found})
                 self.events.put({"event": "_searching", "id": rid})
             try:
                 reply = self.brain.ask(question, on_text, on_search)
                 if not pace_decided[0] and (pace := finish_head_speed(raw[0])) is not None:
                     self.events.put({"event": "_speed", "id": rid, "speed": pace})
+                if not acts_decided[0]:
+                    act(final=True)
                 say(splitter.flush_tagged())
                 self.events.put({"event": "_reply_done", "id": rid, "sources": sources(reply), "reply": reply})
             except Exception as e:  # noqa: BLE001
@@ -378,6 +409,9 @@ class Assistant:
         elif kind == "_speed":
             if ev["id"] == self.reply_id:
                 self.set_speed(ev["speed"])
+        elif kind == "_actions":
+            if ev["id"] == self.reply_id:  # a cancelled or interrupted reply never acts
+                self.run_actions(ev["id"], ev["actions"])
         elif kind == "_searching":
             if ev["id"] == self.reply_id and not self.said_in_reply and self.state == "think":
                 self.acks = getattr(self, "acks", 0) + 1
@@ -398,6 +432,9 @@ class Assistant:
         elif kind == "_reply_done":
             if ev["id"] == self.reply_id:
                 self.reply_done = True
+                acted = self.acted[1] if self.acted[0] == ev["id"] else 0
+                if (n := action_lines(ev.get("reply", ""))) > acted:
+                    self.log(f"ignored {n - acted} ACTION line(s) not at the start of the reply")
                 self.worker.send(cmd="speak_end", id=ev["id"])
                 for s in ev["sources"]:
                     self.log("source:", s)
@@ -444,6 +481,24 @@ class Assistant:
             self.set("wait")
             time.sleep(2)
             self.worker = Worker(self.events)
+
+    def run_actions(self, rid: int, found: list[tuple[str, str]]) -> None:
+        """ACTION lines from the start of Claude's reply: checked against the list, at most MAX_ACTIONS, each done
+        by the same code as a spoken command. What failed is said (Claude already said what it was doing)."""
+        self.acted = (rid, len(found))
+        for i, (verb, arg) in enumerate(found):
+            if i >= MAX_ACTIONS:
+                self.log("action dropped (more than", MAX_ACTIONS, "in one reply):", verb, arg)
+                continue
+            a = check_action(verb, arg)
+            if a is None:
+                self.log("action refused (not allowed):", verb, arg)
+                continue
+            ok, line = self.desktop.do(a)
+            if not ok:
+                self.said_in_reply = self.speaking = True
+                self.log("saying:", line)
+                self.speak(rid, line, "sorry" if self.voice != "classic" else None)
 
     def after_reply(self) -> None:
         self.worker.send(cmd="discard")

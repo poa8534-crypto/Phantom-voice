@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Root Terminal Emulator
+Exec=pkexec x-terminal-emulator
+Type=Application
+Categories=System;Utility;TerminalEmulator;

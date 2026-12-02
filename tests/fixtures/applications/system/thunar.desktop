@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Thunar File Manager
+GenericName=File Manager
+Keywords=file manager;explorer;finder;browser;folders;directory;
+Exec=thunar %U
+Type=Application
+Categories=System;Core;GTK;FileTools;FileManager;
+Actions=open-home;open-trash;
+
+[Desktop Action open-trash]
+Name=Trash
+Exec=thunar trash:///

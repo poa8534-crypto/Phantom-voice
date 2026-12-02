@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Vim
+GenericName=Text Editor
+Exec=vim %F
+Terminal=true
+Type=Application
+Categories=Utility;TextEditor;
