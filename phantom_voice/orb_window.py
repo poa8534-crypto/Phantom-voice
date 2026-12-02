@@ -66,6 +66,9 @@ def main() -> None:
     # Click-through: the orb floats over other windows without taking the mouse.
     import cairo
     win.input_shape_combine_region(cairo.Region())
+    # Nothing has asked to be seen yet: withdraw it at once, so it does not sit there drawing
+    # (at full speed, all day) before the first real wake asks to show it.
+    win.hide()
     ready = {"ok": False}
     view.connect("load-changed", lambda v, ev: ready.update(ok=True) if ev == WebKit2.LoadEvent.FINISHED else None)
 
@@ -80,6 +83,30 @@ def main() -> None:
         view.get_snapshot(WebKit2.SnapshotRegion.VISIBLE, WebKit2.SnapshotOptions.TRANSPARENT_BACKGROUND, None, done)
         return False
 
+    # Drives the page's own fade-out, then actually withdraws the window: nothing here is drawn while
+    # hidden. Without this, the orb kept rendering at full speed around the clock even "invisible",
+    # because fading it out in CSS never tells WebKit the page itself is hidden.
+    FADE_OUT_MS = 320
+    pending_hide = {"id": 0}
+
+    def cancel_pending_hide() -> None:
+        if pending_hide["id"]:
+            GLib.source_remove(pending_hide["id"])
+            pending_hide["id"] = 0
+
+    def do_hide() -> bool:
+        pending_hide["id"] = 0
+        win.hide()
+        return False
+
+    def set_visible(visible: bool) -> bool:
+        cancel_pending_hide()
+        if visible:
+            win.show_all()
+        else:
+            pending_hide["id"] = GLib.timeout_add(FADE_OUT_MS, do_hide)
+        return False
+
     def reader() -> None:
         for line in sys.stdin:
             try:
@@ -92,6 +119,8 @@ def main() -> None:
                 GLib.idle_add(call, f"window.phantomOrb&&window.phantomOrb.level({float(m['level'])})")
             else:
                 GLib.idle_add(call, f"window.phantomOrb&&window.phantomOrb.set({json.dumps(m)})")
+                if "visible" in m:
+                    GLib.idle_add(set_visible, m["visible"] is not False)
         GLib.idle_add(Gtk.main_quit)
 
     threading.Thread(target=reader, daemon=True).start()
