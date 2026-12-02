@@ -49,7 +49,10 @@ class EscapeKey:
     focus: it floats click-through over your work). The key is grabbed only while the orb is visible, on its own
     connection to the display, and given back the moment the orb hides. Told to the app as {"event": "esc"}."""
 
-    ANY_MODIFIER = 1 << 15
+    # Plain Esc, and Esc with Caps Lock and/or Num Lock on. Not "any modifier": a single combination another program
+    # already holds (Ctrl+Esc is the task manager's here) would make the whole request fail, and Xlib's default answer
+    # to that error is to end this process.
+    MODIFIERS = (0, 2, 16, 18)
     KEY_PRESS = 2
 
     def __init__(self) -> None:
@@ -69,6 +72,10 @@ class EscapeKey:
             self.x.XPending.argtypes = [ctypes.c_void_p]
             self.x.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
             self.x.XFlush.argtypes = [ctypes.c_void_p]
+            self.x.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            # A failed grab is an answer, not a reason to exit.
+            self.ignore = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p)(lambda display, event: 0)
+            self.x.XSetErrorHandler(self.ignore)
             threading.Thread(target=self.loop, daemon=True).start()
 
     def want(self, on: bool) -> None:
@@ -84,12 +91,14 @@ class EscapeKey:
         event = ctypes.create_string_buffer(192)
         while True:
             if self.wanted.is_set() and not grabbed:
-                self.x.XGrabKey(display, code, self.ANY_MODIFIER, root, 0, 1, 1)
-                self.x.XFlush(display)
+                for mod in self.MODIFIERS:
+                    self.x.XGrabKey(display, code, mod, root, 0, 1, 1)
+                self.x.XSync(display, 0)
                 grabbed = True
             elif not self.wanted.is_set() and grabbed:
-                self.x.XUngrabKey(display, code, self.ANY_MODIFIER, root)
-                self.x.XFlush(display)
+                for mod in self.MODIFIERS:
+                    self.x.XUngrabKey(display, code, mod, root)
+                self.x.XSync(display, 0)
                 grabbed = False
             while self.x.XPending(display):
                 self.x.XNextEvent(display, event)
