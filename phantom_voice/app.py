@@ -26,8 +26,10 @@ ACKS = ["Let me look that up.", "One sec, checking.", "Let me check.", "Looking 
 # How a sentence feels changes how it is said: a little quicker and higher when bright, slower and lower when sorry.
 # The mood comes from the model's tag on each sentence ("[upbeat] ..."); the word rules in orb.py are only the
 # fallback for a reply without tags. The worker also gives each mood its own melody (see prosody.py).
-MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.96, "sorry": 0.93, "curious": 1.0}
-MOOD_PITCH = {"calm": 1.0, "upbeat": 1.06, "careful": 0.985, "sorry": 0.95, "curious": 1.03}
+# Wide on purpose: the moods must be plainly different by ear. The pitch is applied inside the voice model
+# (worker.py), so a big shift keeps her timbre and formants. Tune by ear with bench/expressive_bench.py.
+MOOD_SPEED = {"calm": 1.0, "upbeat": 1.10, "careful": 0.92, "sorry": 0.87, "curious": 1.0}
+MOOD_PITCH = {"calm": 1.0, "upbeat": 1.20, "careful": 0.90, "sorry": 0.82, "curious": 1.08}
 # The classic voice (the one before the mood tags): its own mood values, the mood guessed from the words, her own
 # style and the melody added afterwards (worker.py). Kept so the two can be compared; "use the old voice".
 CLASSIC_MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.95, "sorry": 0.93, "curious": 1.0}

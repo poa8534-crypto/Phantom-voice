@@ -299,9 +299,12 @@ class KokoroEngine:
             yield from self.synth_classic(text, speed, pitch)
             return
         mood = self.prosody.mood_name(mood)
-        curve = contour(text, pitch)  # how the pitch moves through the sentence, around the mood's own level
         style = self.styles[mood]
         if self.pitch_inside:
+            # The mood's pitch level (upbeat high, sorry low) is applied inside the model, multiplying its own
+            # predicted pitch. It is NOT squeezed into the narrow band `contour` keeps to for the resample path:
+            # the model holds her formants and pace, so a wide mood shift still sounds like her, not a chipmunk.
+            curve = contour(text, 1.0) * pitch
             with self.lock:
                 self.feeds = {"pitch_range": np.array([self.prosody.MOOD_RANGE[mood]], dtype=np.float32),
                               "pitch_curve": curve.reshape(1, -1).astype(np.float32)}
@@ -310,7 +313,8 @@ class KokoroEngine:
             yield np.asarray(samples, dtype=np.float32)
             return
         # The stock model: the sentence is made a little slower and then read back at a varying rate, which moves
-        # the pitch along the contour and gives back the pace.
+        # the pitch along the contour and gives back the pace. Here the shift stays clipped (formants would move).
+        curve = contour(text, pitch)
         mean = float(curve.mean())
         samples, rate = self.model.create(text, voice=style, speed=max(0.5, min(2.0, speed / mean)), lang="en-us")
         self.rate = int(rate)

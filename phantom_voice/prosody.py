@@ -26,13 +26,15 @@ MOODS = ("calm", "upbeat", "careful", "sorry", "curious")
 # The donor was chosen by measuring pitch spread (it widens it and keeps her pitch level); the weights and
 # spreads are starting values to tune by ear (bench/expressive_bench.py). Every donor ships in voices-v1.0.bin.
 MOOD_STYLE: dict[str, tuple[str, float]] = {
-    "calm": ("af_heart", 0.35),
-    "upbeat": ("af_heart", 0.7),
-    "curious": ("af_heart", 0.55),
-    "careful": ("af_heart", 0.2),
-    "sorry": ("af_heart", 0.25),
+    "calm": ("af_heart", 0.4),
+    "upbeat": ("af_heart", 0.85),
+    "curious": ("af_heart", 0.7),
+    "careful": ("af_heart", 0.3),
+    "sorry": ("af_heart", 0.35),
 }
-MOOD_RANGE = {"calm": 1.15, "upbeat": 1.45, "curious": 1.3, "careful": 1.0, "sorry": 0.9}
+# Pitch spread inside the model: how far the voiced pitch swings around its mean. Wide on the lively moods,
+# narrow and flat on sorry, so an apology really does sound subdued next to good news.
+MOOD_RANGE = {"calm": 1.2, "upbeat": 1.8, "curious": 1.6, "careful": 0.85, "sorry": 0.65}
 
 F0_TENSOR = "/encoder/Reshape_output_0"  # the predicted pitch curve, the only way pitch reaches the decoder
 CURVE_POINTS = 64

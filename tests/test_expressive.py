@@ -80,7 +80,11 @@ class Moods(unittest.TestCase):
 
     def test_pitch_stays_in_the_worker_bounds(self):
         from phantom_voice.app import MOOD_PITCH, MOOD_SPEED
-        self.assertTrue(all(0.9 <= v <= 1.1 for v in MOOD_PITCH.values()))
+        # The mood level multiplies the model's own pitch (worker.py, pitch_inside), so it is deliberately wide:
+        # the moods must be plainly different. The contour it rides on stays in [0.85, 1.18], so the whole factor
+        # never leaves a range the voice model handles without turning her into a chipmunk or a drone.
+        self.assertTrue(all(0.8 <= v <= 1.25 for v in MOOD_PITCH.values()))
+        self.assertTrue(all(0.85 <= v * 1.18 <= 1.45 and 0.55 <= v * 0.85 for v in MOOD_PITCH.values()))
         self.assertTrue(all(0.7 <= v <= 1.6 for v in MOOD_SPEED.values()))
         self.assertGreater(MOOD_PITCH["upbeat"], MOOD_PITCH["calm"])
         self.assertLess(MOOD_PITCH["sorry"], MOOD_PITCH["calm"])
