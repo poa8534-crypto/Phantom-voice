@@ -57,6 +57,15 @@ three are done per reply, and only from the very start of the reply, before any 
 can never trigger one. There is no way to run a command, delete files, kill a program, or shut down. Each action is
 written to the log. See `phantom_voice/desktop.py`.
 
+## Tasks by voice
+
+Said as the whole sentence, these start a **fixed, named task** of your own and speak the result when it finishes:
+"run the benchmark" / "benchmark the app" runs the CTF capability benchmark; "read me the report" / "generate the
+report" has Inkling write the benchmark report. She says a short line ("On it…"), runs it off the turn (keeping the
+orb busy while it works), and speaks a one-line result. Like launching a known app, a task is a fixed entry in an
+allowlist (`phantom_voice/tasks.py`): the words only choose which known task — never a path, a flag or a command, no
+shell, no root. The benchmark itself lives in `~/Documents/CTF-Benchmark/` (see its own notes).
+
 Uses `gtk-launch`, `exo-open`/`xdg-open`, `wpctl`, `xfce4-screenshooter` and `xflock4`. Optional: `wmctrl` (closes
 windows cleanly; without it `xdotool` is used) and `playerctl` (without it, players are reached over D-Bus):
 `sudo apt install wmctrl playerctl`.
@@ -127,6 +136,7 @@ python tests/test_voice.py                # pitch contour, speaking pace, moods,
 python tests/test_expressive.py           # mood tags never spoken, voice blends, pitch inside the model
 python tests/test_brain.py                # the reply stream from Claude Code
 python tests/test_desktop.py              # desktop commands, the app index, ACTION lines (nothing is launched)
+python tests/test_tasks.py                # voice tasks: which utterances start one, the allowlist (nothing launched)
 python tests/test_computer.py             # computer use: routing, allowed tools, the gate, cancel
 python tests/e2e.py                       # the whole app with a WAV as microphone and a fake Claude
 python phantom_voice/bench/interrupt_test.py

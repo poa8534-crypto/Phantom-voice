@@ -12,6 +12,7 @@ from pathlib import Path
 
 import re
 
+from . import tasks
 from .brain import Brain
 from .desktop import MAX_ACTIONS, Desktop, check as check_action
 from .orb import mood_of
@@ -272,6 +273,47 @@ class Assistant:
             self.speak(self.reply_id, line, mood, self.speed)
         self.worker.send(cmd="speak_end", id=self.reply_id)
 
+    def run_task(self, question: str, intent: str) -> None:
+        """Start a fixed, owner-defined background task (tasks.py): say a short line, run it off the turn, and speak
+        the result at the end. The task's own output and a 20 s heartbeat keep the watchdog from giving up while it
+        works. This never runs an arbitrary command: the words only chose which known task."""
+        self.brain.cancel()
+        self.worker.send(cmd="stop_speaking")
+        self.reply_id += 1
+        rid = self.reply_id
+        self.reply_done = False
+        self.speaking = False
+        self.set("think", question)
+        self.log("you:", question)
+        self.log("task:", intent)
+        self.progress_at = time.monotonic()
+        self.said_in_reply = False
+        # The start line first: it sets said_in_reply, so the heartbeats below bump the watchdog without re-acking.
+        self.events.put({"event": "_say", "id": rid, "text": tasks.START[intent], "mood": "upbeat"})
+
+        def work() -> None:
+            done = threading.Event()
+
+            def heartbeat() -> None:
+                while not done.wait(20):  # a quiet stretch (a local model thinking) is still progress
+                    self.events.put({"event": "_searching", "id": rid})
+
+            threading.Thread(target=heartbeat, daemon=True).start()
+            try:
+                def on_line(line: str) -> None:
+                    if line.strip():
+                        self.log("  task:", line)
+                    self.events.put({"event": "_searching", "id": rid})
+                ok, spoken = tasks.run(intent, on_line=on_line)
+            finally:
+                done.set()
+            if rid != self.reply_id:  # interrupted or a newer turn started: say nothing
+                return
+            self.events.put({"event": "_say", "id": rid, "text": spoken, "mood": "upbeat" if ok else "sorry"})
+            self.events.put({"event": "_reply_done", "id": rid, "sources": [], "reply": spoken})
+
+        threading.Thread(target=work, daemon=True).start()
+
     def ask(self, question: str) -> None:
         new = speed_command(question, self.speed)
         if new is not None:
@@ -303,6 +345,10 @@ class Assistant:
                 ok, line = self.desktop.do(act)
                 return line, "upbeat" if ok else "sorry"
             self.answer_at_once(question, change)
+            return
+        if (intent := tasks.match(question)) is not None:
+            # "Run the benchmark", "read me the report": a fixed, owner-defined task, run off the turn (run_task).
+            self.run_task(question, intent)
             return
         self.brain.cancel()
         self.worker.send(cmd="stop_speaking")
