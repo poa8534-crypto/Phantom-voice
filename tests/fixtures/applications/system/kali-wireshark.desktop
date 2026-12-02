@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=wireshark
+Exec=wireshark %f
+Type=Application
+Categories=kali-network-sniffing;

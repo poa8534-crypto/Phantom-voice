@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=PulseAudio Volume Control
+Exec=pavucontrol
+Type=Application
+Categories=AudioVideo;Audio;Mixer;GTK;Settings;

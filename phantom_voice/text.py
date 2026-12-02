@@ -16,6 +16,10 @@ _MARK = r"[ \t>*_`-]*"
 SRC = re.compile(rf"^{_MARK}SRC\s*:.*$", re.M | re.I)
 SPEED = re.compile(rf"^{_MARK}SPEED\s*:[ \t*_`]*([0-9]*\.?[0-9]+)[ \t*_`]*", re.M | re.I)
 SPEED_HEAD = re.compile(rf"\A\s*{_MARK}SPEED\s*:[ \t*_`]*([0-9]*\.?[0-9]+)", re.I)
+# `ACTION: open_app firefox`: something to do on the desktop (desktop.py). Never spoken, wherever it is; acted on only
+# at the very start of the reply (head_actions), never inside a quote, a code block, or after a web search.
+ACTION = re.compile(rf"^{_MARK}ACTION\s*:.*$", re.M | re.I)
+ACTION_LINE = re.compile(r"[ \t*_`-]*ACTION\s*:[ \t*_`]*([A-Za-z_]+)(?:[ \t]+(.*?))?[ \t*_`]*", re.I)
 
 # Mood tags: the model opens each sentence with one, "[upbeat] That's great!". They set how the sentence is said
 # and are never spoken. Only these names mean anything; a close synonym is mapped, a sound ("[laugh]") is dropped.
@@ -100,10 +104,42 @@ def finish_head_speed(raw: str) -> float | None:
     return clamp_speed(float(m.group(1))) if m and not raw[m.end():].strip(" \t\n*_`") else None
 
 
+def head_actions(raw: str, final: bool = False) -> tuple[bool, list[tuple[str, str]]]:
+    """The `ACTION:` lines at the very start of a reply, as it streams in: (decided, [(verb, argument), ...]).
+    Only finished lines count, and only up to the first line that is anything else (prose, a quote, a code fence),
+    so an ACTION line further on (quoted from a web page, say) never does anything. A mood tag or a SPEED line
+    before them does not hide them. `final`: the reply is complete, so its last line is finished too."""
+    if not final and PARTIAL_TAG.match(raw):
+        return False, []
+    lines = strip_tags(raw).split("\n")
+    done, tail = (lines, "") if final else (lines[:-1], lines[-1])
+    found: list[tuple[str, str]] = []
+    for line in done:
+        if not line.strip():
+            continue
+        if (m := ACTION_LINE.fullmatch(line)):
+            found.append((m.group(1), (m.group(2) or "").strip()))
+        elif not SPEED_HEAD.match(line):
+            return True, found
+    if final:
+        return True, found
+    start = tail.lstrip(" \t*_`-").lower()
+    if len(start) < 7 and ("action:".startswith(start) or "speed:".startswith(start[:6])) \
+            or start.startswith(("action", "speed")):
+        return False, found  # could still be (or is) an ACTION or SPEED line
+    return True, found
+
+
+def action_lines(reply: str) -> int:
+    """How many ACTION lines a reply has anywhere (to log the ones that were not acted on)."""
+    return len(ACTION.findall(strip_tags(reply)))
+
+
 def speakable(text: str) -> str:
     text = strip_tags(text)
     text = SRC.sub(" ", text)
     text = SPEED.sub(" ", text)
+    text = ACTION.sub(" ", text)
     text = FENCE.sub(" ", text)
     text = re.sub(r"`([^`\n]+)`", lambda m: m.group(1) if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{1,20}", m.group(1)) else " ", text)
     text = INDENTED.sub(" ", text)

@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=Firefox ESR
+Name[de]=Firefox ESR (de)
+GenericName=Web Browser
+Exec=/usr/lib/firefox-esr/firefox-esr %u
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;
+StartupWMClass=firefox-esr
+
+[Desktop Action new-private-window]
+Name=New Private Window
+Exec=/usr/lib/firefox-esr/firefox-esr --private-window %u

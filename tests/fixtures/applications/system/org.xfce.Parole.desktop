@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Parole Media Player
+Exec=parole %F
+Type=Application
+Categories=GTK;AudioVideo;Player;Video;Audio;

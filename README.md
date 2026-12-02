@@ -1,6 +1,8 @@
 # Phantom Voice
 
-A voice assistant for Linux. Say **"Hey Jarvis"**, ask anything, hear the answer. It can search the web.
+A voice assistant for Linux. Say **"Hey Jarvis"**, ask anything, hear the answer. It can search the web, and open
+apps, folders and web pages, switch between windows, change the volume and the music, take a screenshot or lock the
+screen.
 
 <img src="assets/phantom-voice.png" width="72" alt="Phantom Voice">
 
@@ -37,13 +39,36 @@ voice", "switch to the new voice", "new voice", or "switch voices". She answers 
 is my old voice."), and keeps it (`voice` in `~/.local/state/phantom-voice/settings.json`). A question that only
 mentions a voice ("is the old voice better?") is answered as usual; the cases are in `tests/voice_cases.json`.
 
+## Controlling the desktop
+
+Said as the whole sentence, these are done at once, without asking Claude: "open firefox", "launch burp suite",
+"open a terminal", "open the file manager", "open my downloads folder", "open youtube.com", "close firefox",
+"switch to the terminal", "volume up", "volume down", "mute", "volume 50 percent", "pause", "play", "next track",
+"previous track", "take a screenshot", "lock the screen". Apps are found by name in the menu (the `.desktop` files in
+`/usr/share/applications` and `~/.local/share/applications`, by name, generic name and keywords: "burp" is Burp
+Suite, "browser", "terminal" and "file manager" are your default ones). An app that is not installed is said so, with
+the closest name. A question that only mentions an app ("how do I open a port in firefox?") goes to Claude; the cases
+are in `tests/desktop_cases.json`.
+
+Anything less plain ("open something I can edit code in", "put on some music") goes to Claude, which can start its
+reply with `ACTION:` lines from a fixed list: `open_app`, `open_url` (http/https only), `open_folder` (inside your
+home folder), `close_app`, `focus_app`, `volume`, `media`, `screenshot`, `lock_screen`. They are never spoken, at most
+three are done per reply, and only from the very start of the reply, before any web search, so text from a web page
+can never trigger one. There is no way to run a command, delete files, kill a program, or shut down. Each action is
+written to the log. See `phantom_voice/desktop.py`.
+
+Uses `gtk-launch`, `exo-open`/`xdg-open`, `wpctl`, `xfce4-screenshooter` and `xflock4`. Optional: `wmctrl` (closes
+windows cleanly; without it `xdotool` is used) and `playerctl` (without it, players are reached over D-Bus):
+`sudo apt install wmctrl playerctl`.
+
 ## Privacy
 
 - Your voice never leaves this computer: wake word, listening, transcription and speaking are all local.
 - Nothing is recorded or transcribed before the wake phrase.
 - Only the **text** of what you asked (plus the last few turns) goes to Claude. No files, no system details.
 - Web results are treated as untrusted data. Links are shown on screen, never read aloud.
-- Nothing is run on your computer: web search is the assistant's only tool.
+- Claude runs nothing on your computer: web search is its only tool. The desktop actions above are done by this
+  app, from a fixed list, never as commands.
 
 ## Install
 
@@ -81,6 +106,7 @@ python tests/test_text.py                 # what may be spoken, sentence splitti
 python tests/test_voice.py                # pitch contour, speaking pace, moods, old/new voice switching
 python tests/test_expressive.py           # mood tags never spoken, voice blends, pitch inside the model
 python tests/test_brain.py                # the reply stream from Claude Code
+python tests/test_desktop.py              # desktop commands, the app index, ACTION lines (nothing is launched)
 python tests/e2e.py                       # the whole app with a WAV as microphone and a fake Claude
 python phantom_voice/bench/interrupt_test.py
 python phantom_voice/bench/expressive_bench.py /tmp/voice-samples   # each mood as WAV files, and its pitch spread

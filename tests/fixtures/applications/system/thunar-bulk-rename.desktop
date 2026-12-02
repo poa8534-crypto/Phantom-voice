@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Bulk Rename
+Exec=thunar --bulk-rename %F
+Type=Application
+Categories=GTK;Utility;Core;

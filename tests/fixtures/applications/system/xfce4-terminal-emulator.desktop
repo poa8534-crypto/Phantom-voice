@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Terminal Emulator
+Keywords=terminal;command line;shell;console;xfce;
+Exec=exo-open --launch TerminalEmulator
+Type=Application
+Categories=Utility;X-XFCE;X-Xfce-Toplevel;

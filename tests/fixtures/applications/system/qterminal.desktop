@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=QTerminal
+GenericName=Terminal emulator
+Exec=qterminal
+Type=Application
+Terminal=false
+Categories=Qt;System;TerminalEmulator;
