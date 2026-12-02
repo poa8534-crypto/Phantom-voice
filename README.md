@@ -60,11 +60,16 @@ written to the log. See `phantom_voice/desktop.py`.
 ## Tasks by voice
 
 Said as the whole sentence, these start a **fixed, named task** of your own and speak the result when it finishes:
-"run the benchmark" / "benchmark the app" runs the CTF capability benchmark; "read me the report" / "generate the
+"run the benchmark" / "benchmark the app" runs the CTF capability benchmark; "generate the report" / "write the
 report" has Inkling write the benchmark report. She says a short line ("On it…"), runs it off the turn (keeping the
 orb busy while it works), and speaks a one-line result. Like launching a known app, a task is a fixed entry in an
 allowlist (`phantom_voice/tasks.py`): the words only choose which known task — never a path, a flag or a command, no
 shell, no root. The benchmark itself lives in `~/Documents/CTF-Benchmark/` (see its own notes).
+
+**Read the report and talk about it.** "read me the report" / "read it out loud" reads the latest report aloud, and
+puts it in focus so your next questions ("which category was weakest?", "what should we fix first?") are answered
+about it. The report's own text is treated as data, never as instructions; it stays in focus until you read a report
+again. If no report exists yet, she offers to generate one.
 
 Uses `gtk-launch`, `exo-open`/`xdg-open`, `wpctl`, `xfce4-screenshooter` and `xflock4`. Optional: `wmctrl` (closes
 windows cleanly; without it `xdotool` is used) and `playerctl` (without it, players are reached over D-Bus):

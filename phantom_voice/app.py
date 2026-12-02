@@ -314,6 +314,46 @@ class Assistant:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def read_report(self, question: str) -> None:
+        """Read the latest benchmark report aloud, sentence by sentence, and put it in the assistant's focus so the
+        next questions ('which category was weakest?') are answered about it. If none exists yet, offer to make one."""
+        report = tasks.latest_report()
+        if report is None:
+            self.answer_at_once(
+                question,
+                lambda: ("I don't have a report yet. Say 'generate the report' and I'll have Inkling write one.",
+                         "careful"))
+            return
+        body = tasks.report_for_speech(report.read_text())
+        self.brain.set_context("CTF benchmark report", body)  # questions after this are about the report
+        self.brain.cancel()
+        self.worker.send(cmd="stop_speaking")
+        self.reply_id += 1
+        rid = self.reply_id
+        self.reply_done = False
+        self.speaking = False
+        self.set("think", question)
+        self.log("you:", question)
+        self.log("reading report:", str(report))
+        self.progress_at = time.monotonic()
+        self.said_in_reply = False
+
+        def work() -> None:
+            splitter = Sentences()
+            pieces = ["Here's the latest benchmark report."]
+            pieces += splitter.feed(body + " ")
+            pieces += splitter.flush()
+            pieces.append("That's the report. Ask me anything about it.")
+            for s in pieces:
+                if rid != self.reply_id:  # interrupted or a newer turn: stop reading
+                    return
+                if s.strip():
+                    self.events.put({"event": "_say", "id": rid, "text": s, "mood": None})
+            if rid == self.reply_id:
+                self.events.put({"event": "_reply_done", "id": rid, "sources": [], "reply": body})
+
+        threading.Thread(target=work, daemon=True).start()
+
     def ask(self, question: str) -> None:
         new = speed_command(question, self.speed)
         if new is not None:
@@ -347,8 +387,10 @@ class Assistant:
             self.answer_at_once(question, change)
             return
         if (intent := tasks.match(question)) is not None:
-            # "Run the benchmark", "read me the report": a fixed, owner-defined task, run off the turn (run_task).
-            self.run_task(question, intent)
+            if intent == "read_report":
+                self.read_report(question)  # read the existing report aloud and keep talking about it
+            else:
+                self.run_task(question, intent)  # "run the benchmark", "generate the report": run off the turn
             return
         self.brain.cancel()
         self.worker.send(cmd="stop_speaking")
