@@ -16,6 +16,18 @@ speaker <- text-to-speech (Kokoro, Piper fallback) <- only the prose of the repl
 
 *The orb from Phantom: listening, thinking, speaking (with the sources under the answer). Its colour follows how the sentence feels.*
 
+## Her tone of voice
+
+Claude opens each sentence with a mood tag (`[calm]`, `[upbeat]`, `[curious]`, `[careful]`, `[sorry]`), which is never
+spoken. The mood sets the orb's colour and how the sentence is said, with the same Kokoro voice:
+
+- her timbre is kept exactly, while the melody half of the voice is mixed toward a livelier stock voice (af_heart);
+- the pitch is moved inside the voice model, on its own predicted pitch curve (wider and higher when upbeat,
+  narrower and lower when sorry, lifting at the end of a question), so her formants and pace stay hers.
+
+A tag can only change how one sentence sounds, so one that came from a web page through the answer does no harm.
+Without tags, the mood is guessed from the words. See `phantom_voice/prosody.py`.
+
 ## Privacy
 
 - Your voice never leaves this computer: wake word, listening, transcription and speaking are all local.
@@ -57,8 +69,12 @@ Settings (environment variables): `PHANTOM_VOICE_TTS=piper`, `PHANTOM_VOICE_KOKO
 
 ```
 python tests/test_text.py                 # what may be spoken, sentence splitting
+python tests/test_voice.py                # pitch contour, speaking pace, moods
+python tests/test_expressive.py           # mood tags never spoken, voice blends, pitch inside the model
+python tests/test_brain.py                # the reply stream from Claude Code
 python tests/e2e.py                       # the whole app with a WAV as microphone and a fake Claude
 python phantom_voice/bench/interrupt_test.py
+python phantom_voice/bench/expressive_bench.py /tmp/voice-samples   # each mood as WAV files, and its pitch spread
 ```
 
 Derived from the voice assistant in [Phantom](https://github.com/poa8534-crypto/Phantom).

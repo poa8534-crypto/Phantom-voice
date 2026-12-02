@@ -91,6 +91,12 @@ def main() -> int:
     # A real web search: only then does it say it is looking.
     searched, _, _ = scenario("Rust is at 1.100.\\n", search=True)
     checks["acknowledgement when it searches"] = "saying (while it works)" in searched
+    # Mood tags from the model set how each sentence sounds and are never said.
+    tagged, _, _ = scenario("[upbeat] Two plus two is four! [curious] Want another one?\\n[calm] SRC: https://example.org/math\\n")
+    lines = [l for l in tagged.splitlines() if "saying" in l]
+    checks["mood tags are never spoken"] = (any("Two plus two is four!" in l for l in lines)
+                                            and not any(t in l for l in lines for t in ("[", "upbeat", "curious", "calm")))
+    checks["a tagged source is still shown"] = "source: https://example.org/math" in tagged
     for name, ok in checks.items():
         print(("ok   " if ok else "FAIL ") + name)
     return 0 if all(checks.values()) else 1

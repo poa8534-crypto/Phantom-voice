@@ -17,9 +17,51 @@ SRC = re.compile(rf"^{_MARK}SRC\s*:.*$", re.M | re.I)
 SPEED = re.compile(rf"^{_MARK}SPEED\s*:[ \t*_`]*([0-9]*\.?[0-9]+)[ \t*_`]*", re.M | re.I)
 SPEED_HEAD = re.compile(rf"\A\s*{_MARK}SPEED\s*:[ \t*_`]*([0-9]*\.?[0-9]+)", re.I)
 
+# Mood tags: the model opens each sentence with one, "[upbeat] That's great!". They set how the sentence is said
+# and are never spoken. Only these names mean anything; a close synonym is mapped, a sound ("[laugh]") is dropped.
+# A tag can only ever change how one sentence sounds (pitch, pace, the orb's colour), so a tag that came from a
+# web page through the model is harmless.
+MOODS = ("calm", "upbeat", "careful", "sorry", "curious")
+SYNONYMS = {
+    "neutral": "calm", "plain": "calm", "relaxed": "calm", "warm": "calm", "gentle": "calm", "informative": "calm",
+    "happy": "upbeat", "excited": "upbeat", "cheerful": "upbeat", "bright": "upbeat", "playful": "upbeat",
+    "enthusiastic": "upbeat", "joyful": "upbeat", "amused": "upbeat", "proud": "upbeat",
+    "serious": "careful", "cautious": "careful", "warning": "careful", "firm": "careful", "concerned": "careful",
+    "sad": "sorry", "apologetic": "sorry", "sympathetic": "sorry", "disappointed": "sorry", "regretful": "sorry",
+    "inquisitive": "curious", "questioning": "curious", "thoughtful": "curious", "wondering": "curious",
+    "intrigued": "curious", "surprised": "curious",
+}
+SOUNDS = ("laugh", "laughs", "chuckle", "sigh", "sighs", "hmm", "pause", "breath", "gasp")
+_KNOWN = "|".join(sorted({*MOODS, *SYNONYMS, *SOUNDS}, key=len, reverse=True))
+TAG = re.compile(rf"[ \t]*[*_`]*\[\s*({_KNOWN})\s*\][*_`]*[ \t]*", re.I)
+# A bare lowercase "[word]" at the start of a line is a tag the model made up: never spoken, no mood.
+# "[1]" or "[citation needed]" are left alone.
+LOOSE_TAG = re.compile(r"^([ \t>*_`-]*)\[[a-z]{2,14}\][ \t]*", re.M)
+# A tag still arriving at the very start of the reply ("[", "[upb"): wait before deciding anything.
+PARTIAL_TAG = re.compile(r"\A\s*[*_`]*\[[A-Za-z ]{0,14}\Z")
+
+
+def mood_of_tag(word: str) -> str | None:
+    w = word.strip().lower()
+    return w if w in MOODS else SYNONYMS.get(w)
+
+
+def tag_mood(text: str) -> str | None:
+    """The mood of the first mood tag in `text` (sounds and unknown tags have none)."""
+    for m in TAG.finditer(text):
+        if (mood := mood_of_tag(m.group(1))) is not None:
+            return mood
+    return None
+
+
+def strip_tags(text: str) -> str:
+    """Every mood or sound tag removed, wherever it is, and any made-up tag at the start of a line."""
+    text = TAG.sub(lambda m: " " if m.start() and not text[m.start() - 1].isspace() and m.end() < len(text) else "", text)
+    return LOOSE_TAG.sub(r"\1", text)
+
 
 def sources(reply: str) -> list[str]:
-    return [m.group(0).rstrip(".,;") for line in SRC.findall(reply) if (m := URL.search(line))]
+    return [m.group(0).rstrip(".,;") for line in SRC.findall(strip_tags(reply)) if (m := URL.search(line))]
 
 
 def clamp_speed(v: float) -> float:
@@ -34,7 +76,11 @@ def speed_in(reply: str) -> float | None:
 
 def head_speed(raw: str) -> tuple[bool, float | None]:
     """The pace set by a SPEED tag at the very start of a reply, as it streams in: (decided, pace).
-    Only the start counts, so a SPEED line later on (say, from a web page) never changes anything."""
+    Only the start counts, so a SPEED line later on (say, from a web page) never changes anything.
+    A mood tag before it ("[upbeat] SPEED: 1.3") does not hide it."""
+    if PARTIAL_TAG.match(raw):
+        return False, None  # a tag is still arriving
+    raw = strip_tags(raw)
     m = SPEED_HEAD.match(raw)
     if m:
         rest = raw[m.end():]
@@ -49,11 +95,13 @@ def head_speed(raw: str) -> tuple[bool, float | None]:
 
 def finish_head_speed(raw: str) -> float | None:
     """At the end of a reply: a reply that is only "SPEED: 1.3" (no newline) still counts."""
+    raw = strip_tags(raw)
     m = SPEED_HEAD.match(raw)
     return clamp_speed(float(m.group(1))) if m and not raw[m.end():].strip(" \t\n*_`") else None
 
 
 def speakable(text: str) -> str:
+    text = strip_tags(text)
     text = SRC.sub(" ", text)
     text = SPEED.sub(" ", text)
     text = FENCE.sub(" ", text)
@@ -84,11 +132,26 @@ class Sentences:
 
     def __init__(self) -> None:
         self.buf = ""
+        self.mood: str | None = None  # the last mood tag of this reply: an untagged sentence keeps it
 
     CLOSED = re.compile(r"^[ \t]*(```|~~~)[^\n]*\n.*?^[ \t]*\1[^\n]*(?:\n|$)", re.S | re.M)
     OPEN = re.compile(r"^[ \t]*(?:```|~~~)", re.M)
 
     def feed(self, piece: str) -> list[str]:
+        return [s for _, s in self.feed_tagged(piece)]
+
+    def flush(self) -> list[str]:
+        return [s for _, s in self.flush_tagged()]
+
+    def _said(self, raw: str) -> list[tuple[str | None, str]]:
+        """A finished piece of the reply: its mood (its own tag, else the last one) and what is said."""
+        if (mood := tag_mood(raw)) is not None:
+            self.mood = mood  # a tag on its own ("[upbeat]" then a new paragraph) carries to the next sentence
+        s = speakable(raw)
+        return [(self.mood, s)] if s else []
+
+    def feed_tagged(self, piece: str) -> list[tuple[str | None, str]]:
+        """Like feed, with each sentence's mood (None until the reply has used a tag)."""
         self.buf += piece
         # Finished code blocks are never spoken: drop them whole, before anything is split.
         self.buf = self.CLOSED.sub("\n\n", self.buf)
@@ -101,11 +164,9 @@ class Sentences:
             if not m:
                 break
             sentence, self.buf = self.buf[: m.end()], self.buf[m.end():]
-            if (s := speakable(sentence)):
-                out.append(s)
+            out += self._said(sentence)
         return out
 
-    def flush(self) -> list[str]:
-        s = speakable(self.CLOSED.sub("\n\n", self.buf))
-        self.buf = ""
-        return [s] if s else []
+    def flush_tagged(self) -> list[tuple[str | None, str]]:
+        rest, self.buf = self.CLOSED.sub("\n\n", self.buf), ""
+        return self._said(rest)

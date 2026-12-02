@@ -71,8 +71,9 @@ class Orb(NoOrb):
             self.msg["sources"] = []
         self._push()
 
-    def mood(self, sentence: str) -> None:
-        self.msg = {**self.msg, "mood": mood_of(sentence)}
+    def mood(self, mood: str) -> None:
+        """The colour for a mood name ("upbeat"); anything else is taken as a sentence and judged by the word rules."""
+        self.msg = {**self.msg, "mood": mood if mood in {m for m, _ in MOODS} | {"calm"} else mood_of(mood)}
         self._push()
 
     def sources(self, urls) -> None:

@@ -23,8 +23,10 @@ STUCK_AFTER = float(os.environ.get("PHANTOM_VOICE_STUCK_AFTER", 60))     # secon
 LOG_LIMIT = 1_000_000  # bytes; the log is rotated when it grows past this
 ACKS = ["Let me look that up.", "One sec, checking.", "Let me check.", "Looking it up."]  # only while it really searches
 # How a sentence feels changes how it is said: a little quicker and higher when bright, slower and lower when sorry.
-MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.95, "sorry": 0.93, "curious": 1.0}
-MOOD_PITCH = {"calm": 1.0, "upbeat": 1.04, "careful": 0.98, "sorry": 0.97, "curious": 1.02}
+# The mood comes from the model's tag on each sentence ("[upbeat] ..."); the word rules in orb.py are only the
+# fallback for a reply without tags. The worker also gives each mood its own melody (see prosody.py).
+MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.96, "sorry": 0.93, "curious": 1.0}
+MOOD_PITCH = {"calm": 1.0, "upbeat": 1.06, "careful": 0.985, "sorry": 0.95, "curious": 1.03}
 SPEED_MIN, SPEED_MAX, SPEED_STEP = 0.7, 1.6, 0.15
 RECHECK_EVERY = 10.0   # seconds between looks for a (better) microphone while waiting for the wake phrase
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "phantom-voice"
@@ -49,6 +51,12 @@ _COMPLAINT = re.compile(r"(?:you|you're|you are|why are you|don't|do not|stop) (
 _LEAD = re.compile(r"^(?:okay|ok|alright|hey|so|um|uh|phantom|jarvis|please|can you|could you|would you|will you) ")
 _TAIL = re.compile(r" (?:please|now|for me|thanks|thank you)$")
 _SOFT = re.compile(r"\b(?:a little bit|a little|a bit|slightly|much|way|a lot|really|more|just|even)\b(?! (?:quickly|slowly))")
+
+
+def sentence_mood(tagged: str | None, text: str) -> str:
+    """The mood a sentence is said in: the model's tag when it gave one (only known moods count), else the word
+    rules. Never anything outside MOOD_SPEED, whatever a tag said."""
+    return tagged if tagged in MOOD_SPEED else mood_of(text)
 
 
 def pace_intent(text: str) -> str | None:
@@ -195,7 +203,7 @@ class Assistant:
             self.set("think", question)
             self.progress_at = time.monotonic()
             self.log("saying:", line)
-            self.worker.send(cmd="speak", id=self.reply_id, text=line, speed=self.speed, pitch=1.02)
+            self.worker.send(cmd="speak", id=self.reply_id, text=line, speed=self.speed, pitch=MOOD_PITCH["upbeat"], mood="upbeat")
             self.worker.send(cmd="speak_end", id=self.reply_id)
             return
         self.brain.cancel()
@@ -213,9 +221,9 @@ class Assistant:
             splitter, raw = Sentences(), [""]
             pace_decided = [False]  # a SPEED tag counts only at the very start, before any search
             def say(pieces):
-                for s in pieces:
+                for mood, s in pieces:
                     if rid == self.reply_id:
-                        self.events.put({"event": "_say", "id": rid, "text": s})
+                        self.events.put({"event": "_say", "id": rid, "text": s, "mood": mood})
             def on_text(piece: str) -> None:
                 raw[0] += piece
                 # A "SPEED: 1.3" tag (the model was asked to change pace in other words): applied before speaking.
@@ -223,7 +231,7 @@ class Assistant:
                     pace_decided[0], pace = head_speed(raw[0])
                     if pace is not None:
                         self.events.put({"event": "_speed", "id": rid, "speed": pace})
-                say(splitter.feed(piece))
+                say(splitter.feed_tagged(piece))
             def on_search() -> None:
                 pace_decided[0] = True  # after a search, a SPEED line could have come from a web page
                 self.events.put({"event": "_searching", "id": rid})
@@ -231,7 +239,7 @@ class Assistant:
                 reply = self.brain.ask(question, on_text, on_search)
                 if not pace_decided[0] and (pace := finish_head_speed(raw[0])) is not None:
                     self.events.put({"event": "_speed", "id": rid, "speed": pace})
-                say(splitter.flush())
+                say(splitter.flush_tagged())
                 self.events.put({"event": "_reply_done", "id": rid, "sources": sources(reply), "reply": reply})
             except Exception as e:  # noqa: BLE001
                 self.events.put({"event": "_reply_failed", "id": rid, "message": str(e)})
@@ -292,16 +300,16 @@ class Assistant:
                 ack = ACKS[self.acks % len(ACKS)]
                 self.log("saying (while it works):", ack)
                 self.said_in_reply = self.speaking = True
-                self.worker.send(cmd="speak", id=self.reply_id, text=ack, speed=self.speed, pitch=1.0)
+                self.worker.send(cmd="speak", id=self.reply_id, text=ack, speed=self.speed, pitch=1.0, mood="calm")
         elif kind == "_say":
             if ev["id"] == self.reply_id:
                 self.said_in_reply = True
                 self.speaking = True
                 self.progress_at = time.monotonic()
                 self.log("saying:", ev["text"])
-                self.orb.mood(ev["text"])
-                mood = mood_of(ev["text"])
-                self.worker.send(cmd="speak", id=ev["id"], text=ev["text"],
+                mood = sentence_mood(ev.get("mood"), ev["text"])
+                self.orb.mood(mood)
+                self.worker.send(cmd="speak", id=ev["id"], text=ev["text"], mood=mood,
                                  speed=round(self.speed * MOOD_SPEED[mood], 3), pitch=MOOD_PITCH[mood])
         elif kind == "_reply_done":
             if ev["id"] == self.reply_id:
@@ -317,7 +325,8 @@ class Assistant:
                 self.log("error:", ev["message"])
                 self.reply_done = True
                 self.speaking = True
-                self.worker.send(cmd="speak", id=ev["id"], text="Sorry, I couldn't get an answer.", speed=self.speed * 0.95, pitch=0.97)
+                self.worker.send(cmd="speak", id=ev["id"], text="Sorry, I couldn't get an answer.", mood="sorry",
+                                 speed=round(self.speed * MOOD_SPEED["sorry"], 3), pitch=MOOD_PITCH["sorry"])
                 self.worker.send(cmd="speak_end", id=ev["id"])
         elif kind == "ready":
             self.log("ready; say the wake phrase:", ev.get("wake"))
