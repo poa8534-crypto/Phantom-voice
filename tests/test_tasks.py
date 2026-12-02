@@ -19,11 +19,16 @@ class Match(unittest.TestCase):
                   "Hey Jarvis, run the benchmark", "Can you run the benchmark for me?", "please run the benchmark."):
             self.assertEqual(tasks.match(t), "benchmark", t)
 
-    def test_report_phrases(self):
-        for t in ("read me the report", "read me the benchmark report", "give me the benchmark report",
-                  "generate the report", "write the report", "make the ctf report", "read the report out loud",
-                  "summarize the benchmark", "summarise the results", "jarvis, read me the report"):
+    def test_generate_report_phrases(self):
+        for t in ("generate the report", "write the report", "make the ctf report", "create the report",
+                  "refresh the benchmark report", "summarize the benchmark", "summarise the results"):
             self.assertEqual(tasks.match(t), "report", t)
+
+    def test_read_report_phrases(self):
+        for t in ("read me the report", "read the report", "read me the whole report", "read the full report",
+                  "read me the benchmark report", "read the report out loud", "read it to me", "read it out loud",
+                  "give me the report", "give me the benchmark report", "say the report", "jarvis, read me the report"):
+            self.assertEqual(tasks.match(t), "read_report", t)
 
     def test_non_tasks_never_match(self):
         for t in ("what is a ctf benchmark", "open the benchmark folder", "how did the benchmark go",
@@ -110,6 +115,28 @@ class Run(unittest.TestCase):
         self.assertFalse(captured["kw"].get("shell", False))
 
 
+class ReportReading(unittest.TestCase):
+    def test_report_for_speech_drops_markdown_keeps_prose(self):
+        md = ("# CTF Benchmark Report\n\n*By inkling, 2026-12-02. 10 runs.*\n\n"
+              "The engine solved 10 of 10. Crypto was strong.\n\n"
+              "- Add more medium challenges.\n- Track per-category timing.\n")
+        s = tasks.report_for_speech(md)
+        self.assertNotIn("#", s)
+        self.assertNotIn("*", s)
+        self.assertNotIn("By inkling", s)       # the byline is dropped
+        self.assertIn("The engine solved 10 of 10.", s)
+        self.assertIn("Add more medium challenges.", s)  # a bullet became a sentence
+
+    def test_latest_report_picks_the_newest_or_none(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d)
+            self.assertIsNone(tasks.latest_report(p))
+            (p / "benchmark-20261201.md").write_text("a")
+            (p / "benchmark-20261202.md").write_text("b")
+            self.assertEqual(tasks.latest_report(p).name, "benchmark-20261202.md")
+
+
 class Dispatch(unittest.TestCase):
     """ask() sends a task phrase to run_task, and a normal question does not."""
 
@@ -121,14 +148,21 @@ class Dispatch(unittest.TestCase):
         app.voice = "expressive"
         app.desktop = types.SimpleNamespace(parse=lambda q: None)
         app.calls = []
-        app.run_task = lambda q, intent: app.calls.append((q, intent))
+        app.run_task = lambda q, intent: app.calls.append(("run_task", q, intent))
+        app.read_report = lambda q: app.calls.append(("read_report", q))
         return app
 
     def test_task_phrase_is_routed_to_run_task(self):
         from phantom_voice.app import Assistant
         app = self._app()
         Assistant.ask(app, "run the benchmark")
-        self.assertEqual(app.calls, [("run the benchmark", "benchmark")])
+        self.assertEqual(app.calls, [("run_task", "run the benchmark", "benchmark")])
+
+    def test_read_phrase_is_routed_to_read_report(self):
+        from phantom_voice.app import Assistant
+        app = self._app()
+        Assistant.ask(app, "read me the whole report")
+        self.assertEqual(app.calls, [("read_report", "read me the whole report")])
 
     def test_a_normal_question_is_not_a_task(self):
         from phantom_voice.app import Assistant

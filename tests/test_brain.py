@@ -15,6 +15,18 @@ printf '%s\\n' '{"type":"result","is_error":false,"result":"Let me check again.R
 
 
 class T(unittest.TestCase):
+    def test_context_is_prepended_and_clears(self):
+        b = Brain.__new__(Brain)
+        b.turns, b.keep, b.context = [], 6, ""
+        self.assertNotIn("document", b.prompt("hello"))
+        b.set_context("CTF benchmark report", "We solved ten of ten.")
+        p = b.prompt("which category was weakest?")
+        self.assertIn("We solved ten of ten.", p)
+        self.assertIn("CTF benchmark report", p)
+        self.assertIn("which category was weakest?", p)
+        b.set_context("CTF benchmark report", "   ")  # empty clears it
+        self.assertNotIn("document", b.prompt("hello"))
+
     def test_two_text_blocks_never_run_together(self):
         f = Path(tempfile.mkdtemp()) / "claude"; f.write_text(FAKE); f.chmod(f.stat().st_mode | stat.S_IXUSR)
         s, said = Sentences(), []

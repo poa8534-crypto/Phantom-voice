@@ -19,6 +19,7 @@ from typing import Callable, Iterable
 
 PY = Path.home() / ".local/opt/ctfdeck-voice/bin/python"
 HARNESS = Path.home() / "Documents/CTF-Benchmark/harness"
+REPORTS = Path.home() / "Documents/CTF-Benchmark/Reports"
 
 # intent -> the exact argv to run. Absolute, fixed, no shell, no slot for spoken words.
 ARGV: dict[str, list[str]] = {
@@ -31,13 +32,20 @@ START: dict[str, str] = {
 }
 
 # Whole-utterance phrases only (fullmatch), so a word like "benchmark" inside a real question never fires a task.
+# Intents: "benchmark" and "report" run a program (ARGV); "read_report" reads the existing report aloud and loads
+# it for questions (handled in the app, not here).
 _PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"(?:please )?(?:run|start|do|kick off|begin)(?: the| a)?(?: ctf| capability)? "
                 r"benchmark(?: run| suite| again)?(?: for me)?"), "benchmark"),
     (re.compile(r"(?:please )?benchmark (?:the |your )?(?:app|tool|phantom|ctfdeck|yourself|engine|models?)"), "benchmark"),
-    (re.compile(r"(?:please )?(?:run|generate|make|write|create|give me|get me|read(?: me)?|say)(?: the| my)?"
-                r"(?: ctf)?(?: benchmark| capability)? report(?: again| out loud| to me)?"), "report"),
+    (re.compile(r"(?:please )?(?:generate|make|write|create|produce|refresh|update)(?: the| a| my)?"
+                r"(?: ctf)?(?: benchmark| capability)? report(?: again)?"), "report"),
     (re.compile(r"(?:please )?(?:summari[sz]e|write up) (?:the )?(?:benchmark|results|runs)"), "report"),
+    (re.compile(r"(?:please )?read(?: me| it| us| out| aloud)*(?: the| my| this)?(?: whole| full| entire)?"
+                r"(?: ctf)?(?: benchmark| capability)? report(?: aloud| out loud| to me)?"), "read_report"),
+    (re.compile(r"(?:please )?(?:give me|get me|say|play)(?: me)?(?: the| my)?(?: whole| full)?"
+                r"(?: ctf)?(?: benchmark| capability)? report(?: aloud| out loud| to me)?"), "read_report"),
+    (re.compile(r"(?:please )?read it (?:to me|out loud|aloud)"), "read_report"),
 ]
 
 
@@ -112,3 +120,31 @@ def run(intent: str, on_line: Callable[[str], None] | None = None,
     except Exception:  # noqa: BLE001 - a non-zero exit or a missing program: report it, never crash the app
         ok = False
     return ok, summarize_output(intent, "\n".join(collected), ok)
+
+
+# -- reading the existing report aloud (handled in the app, not run as a program) --
+
+def latest_report(reports_dir: Path = REPORTS) -> Path | None:
+    """The newest report markdown, or None if none has been written yet."""
+    files = sorted(reports_dir.glob("benchmark-*.md")) if reports_dir.exists() else []
+    return files[-1] if files else None
+
+
+def report_for_speech(md: str) -> str:
+    """The report's prose, cleaned of markdown so it reads naturally: drop the title and the italic byline, turn a
+    '- ' bullet into a sentence, strip emphasis and stray symbols. The app splits the result into sentences."""
+    out = []
+    for raw in md.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("*") and line.endswith("*"):  # the "*By inkling, date*" byline
+            continue
+        if line.startswith(("-", "*", "•")):
+            line = line.lstrip("-*• ").rstrip()
+            if line and line[-1] not in ".!?":
+                line += "."
+        line = line.replace("**", "").replace("`", "").replace("*", "")
+        if line:
+            out.append(line)
+    return " ".join(out)
