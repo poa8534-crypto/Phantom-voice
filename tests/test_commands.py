@@ -143,6 +143,12 @@ class MemoryCommands(unittest.TestCase):
             self.assertIn("brand new", [n["text"] for n in m.notes])
             self.assertEqual(len(m.notes), c.MAX_NOTES)
 
+    def test_speech_model_slips_still_dismiss_but_ordinary_sentences_do_not(self):
+        for said in ("That would be all.", "That will be alls.", "leave me alones.", "bye byes"):
+            self.assertEqual(c.self_command(said), "dismiss", said)
+        for said in ("what does less do", "show me the bus", "this is all", "go on", "stop the music"):
+            self.assertIsNone(c.self_command(said), said)
+
 
 if __name__ == "__main__":
     unittest.main()
