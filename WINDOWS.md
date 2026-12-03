@@ -10,7 +10,7 @@
 
        powershell -ExecutionPolicy Bypass -File install.ps1
 
-   About 1.2 GB of speech models are downloaded the first time. Add `-StartAtLogin` to listen from sign-in.
+   About 1.2 GB of speech models, and a few hundred MB of packages, are downloaded the first time. Add `-StartAtLogin` to listen from sign-in.
 4. Start "Phantom Voice" from the Start menu and say "Hey Jarvis". Closing its minimised window turns it off.
    The log is `%USERPROFILE%\.local\state\phantom-voice\phantom-voice.log`.
 

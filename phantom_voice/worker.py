@@ -73,6 +73,8 @@ import numpy as np
 import osdep  # run as a script, so this folder is on the path (as for chimes)
 
 WINAUDIO = [sys.executable, str(Path(__file__).with_name("winaudio.py"))]
+# The helper programs that read nothing are given no standard input. On Windows, a program that inherits the worker's,
+# while the worker is waiting to read its next command from it, can hang as it starts: no sound ever arrives.
 
 DATA = Path(os.environ.get("PHANTOM_VOICE_DIR", Path.home() / ".local/share/phantom-voice"))
 if "PHANTOM_VOICE_DIR" not in os.environ and not DATA.exists() and (Path.home() / ".local/share/ctfdeck/voice").exists():
@@ -895,7 +897,7 @@ def portaudio_source() -> tuple[str, str] | None:
     import winaudio
 
     try:
-        found = json.loads(subprocess.run([*WINAUDIO, "list"], capture_output=True, text=True, timeout=20, **osdep.quiet()).stdout)
+        found = json.loads(subprocess.run([*WINAUDIO, "list"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20, **osdep.quiet()).stdout)
     except Exception:  # noqa: BLE001
         return None
     if not found.get("mic"):
@@ -1306,10 +1308,10 @@ class Listener:
     def _open_stream(self) -> subprocess.Popen:
         test_audio = os.environ.get("PHANTOM_VOICE_TEST_AUDIO")  # tests only: a WAV file in place of the microphone
         if test_audio:
-            proc = subprocess.Popen([sys.executable, str(Path(__file__).parent / "bench" / "feed_wav.py"), test_audio], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
+            proc = subprocess.Popen([sys.executable, str(Path(__file__).parent / "bench" / "feed_wav.py"), test_audio], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
             self.proc = proc
             return proc
-        proc = subprocess.Popen(record_command(self.source, "32ms"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
+        proc = subprocess.Popen(record_command(self.source, "32ms"), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
         self.proc = proc
         return proc
 
@@ -1704,7 +1706,7 @@ def mic_check(seconds: float) -> int:
     if not picked:
         return 1
     source = picked[0]
-    proc = subprocess.Popen(record_command(source), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
+    proc = subprocess.Popen(record_command(source), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
     levels = []
     end = time.monotonic() + seconds
     while time.monotonic() < end:

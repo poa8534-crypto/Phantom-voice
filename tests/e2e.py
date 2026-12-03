@@ -27,16 +27,21 @@ LIMIT = float(os.environ.get("PHANTOM_VOICE_E2E_TIMEOUT", 25))  # how long each 
 
 def run_app(argv: list[str], env: dict) -> str:
     """The app runs until it is stopped; what it printed in the time it was watched."""
-    p = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    errors = tempfile.TemporaryFile("w+", encoding="utf-8", errors="replace")
+    p = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=errors,
                          text=True, encoding="utf-8", errors="replace")
     try:
-        return p.communicate(timeout=LIMIT)[0]
+        out = p.communicate(timeout=LIMIT)[0]
     except subprocess.TimeoutExpired:
         if WINDOWS:  # its helper programs hold the pipe too: all of them go
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
         else:
             p.kill()
-        return p.communicate()[0]
+        out = p.communicate()[0]
+    errors.seek(0)
+    if said := errors.read().strip():  # shown, never checked: why something failed
+        print("-- stderr, last lines --", *said.splitlines()[-8:], sep="\n")
+    return out
 
 
 def voice(k, text):

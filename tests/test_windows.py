@@ -93,6 +93,29 @@ class Sound(unittest.TestCase):
             self.assertEqual(worker.play_command(24000)[0], "pw-play")
 
 
+class NoSharedInput(unittest.TestCase):
+    def test_helpers_never_inherit_the_workers_input(self):
+        # On Windows, inheriting a pipe the worker is reading from can hang the helper as it starts.
+        seen = []
+
+        def run(cmd, **kw):
+            seen.append(kw.get("stdin"))
+            return subprocess.CompletedProcess(cmd, 0, stdout='{"mic": "Microphone", "speaker": "Speakers"}')
+
+        def popen(cmd, **kw):
+            seen.append(kw.get("stdin"))
+            return mock.Mock()
+
+        listener = worker.Listener.__new__(worker.Listener)
+        listener.source = "x"
+        with mock.patch.object(worker.subprocess, "run", run), mock.patch.object(worker.subprocess, "Popen", popen):
+            self.assertEqual(worker.portaudio_source(), ("default:Microphone", "Microphone"))
+            listener._open_stream()
+            with mock.patch.dict(os.environ, PHANTOM_VOICE_TEST_AUDIO="x.wav"):
+                listener._open_stream()
+        self.assertEqual(seen, [subprocess.DEVNULL] * 3)
+
+
 class Claude(unittest.TestCase):
     def test_a_wrapper_script_is_refused_on_windows(self):
         with mock.patch.object(osdep, "WINDOWS", True):
