@@ -129,15 +129,17 @@ def main() -> int:
     checks["old voice: switched, said and kept"] = ("voice: classic" in old_voice and "saying: Okay, this is my old voice." in old_voice
                                                    and json.loads(scenario.settings or "{}").get("voice") == "classic")
     # "Open Firefox" is the app's own job: no question to Claude, the app started (here only logged), said in a few words.
-    app, named, ran = (("calculator", "Calculator", "would open: calc.exe") if WINDOWS
-                       else ("firefox", "Firefox", "would run: gtk-launch firefox-esr"))
+    # Windows opens its Start menu shortcut when there is one (as on the test runner), else calc.exe itself.
+    app, named, wanted = (("calculator", "Calculator", r"would open: (?:calc\.exe|.*\\Calculator\.lnk)$") if WINDOWS
+                          else ("firefox", "Firefox", r"would run: gtk-launch firefox-esr"))
+    ran = re.compile(wanted, re.M).search
     opened, open_prompt, _ = scenario("never", question=f"Open {named}.")
     checks["open an app: Claude is not asked"] = open_prompt == ""
-    checks["open an app: launched and said"] = ran in opened and any("saying:" in l and named in l for l in opened.splitlines())
+    checks["open an app: launched and said"] = bool(ran(opened)) and any("saying:" in l and named in l for l in opened.splitlines())
     # Anything less plain goes to Claude, which may start its reply with an ACTION line: done, and never spoken.
     acted, _, _ = scenario(f"ACTION: open_app {app}\\n[upbeat] Opening {named} for you!\\n",
                            question="Open something I can browse the web with.")
-    checks["ACTION line: done"] = ran in acted
+    checks["ACTION line: done"] = bool(ran(acted))
     checks["ACTION line: never spoken"] = (f"saying: Opening {named} for you!" in acted
                                            and not any("saying" in l and "ACTION" in l for l in acted.splitlines()))
     # As started from the menu: with --log, everything goes to a file.
