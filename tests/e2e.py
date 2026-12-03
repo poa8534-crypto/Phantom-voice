@@ -20,7 +20,23 @@ import worker  # noqa: E402
 
 RATE = 16000
 # What Claude Code prints when it starts a web search.
-SEARCH_LINE = """printf '%s\\n' '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"WebSearch","input":{}}}}'; sleep 1"""
+SEARCH_LINE = '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"WebSearch","input":{}}}}'
+WINDOWS = sys.platform == "win32"
+LIMIT = float(os.environ.get("PHANTOM_VOICE_E2E_TIMEOUT", 25))  # how long each run of the app is watched
+
+
+def run_app(argv: list[str], env: dict) -> str:
+    """The app runs until it is stopped; what it printed in the time it was watched."""
+    p = subprocess.Popen(argv, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True, encoding="utf-8", errors="replace")
+    try:
+        return p.communicate(timeout=LIMIT)[0]
+    except subprocess.TimeoutExpired:
+        if WINDOWS:  # its helper programs hold the pipe too: all of them go
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(p.pid)], capture_output=True)
+        else:
+            p.kill()
+        return p.communicate()[0]
 
 
 def voice(k, text):
@@ -29,7 +45,7 @@ def voice(k, text):
     return x * 10 ** (-22 / 20) / float(np.sqrt(np.mean(x**2)))
 
 
-def scenario(reply: str, hang: bool = False, extra_env: dict | None = None, question: str = "What is two plus two?", search: bool = False):
+def scenario(reply: str, hang: bool = False, extra_env: dict | None = None, question: str = "What is two plus two?", search: bool = False, log: bool = False):
     from kokoro_onnx import Kokoro
     k = Kokoro(str(worker.DATA / "kokoro" / "kokoro-v1.0.onnx"), str(worker.DATA / "kokoro" / "voices-v1.0.bin"))
     gap = np.zeros(int(1.2 * RATE), dtype=np.float32)
@@ -37,25 +53,30 @@ def scenario(reply: str, hang: bool = False, extra_env: dict | None = None, ques
                             voice(k, question), np.zeros(int(14 * RATE), dtype=np.float32)])
     audio += (np.random.default_rng(1).standard_normal(len(audio)) * 0.0004).astype(np.float32)
     tmp = Path(tempfile.mkdtemp())
-    wav, fake, args_log = tmp / "in.wav", tmp / "claude", tmp / "args"
+    wav, fake, args_log = tmp / "in.wav", tmp / "claude.py", tmp / "args"
     with wave.open(str(wav), "wb") as w:
         w.setnchannels(1); w.setsampwidth(2); w.setframerate(RATE)
         w.writeframes((np.clip(audio, -1, 1) * 32767).astype(np.int16).tobytes())
-    fake.write_text(f"""#!/bin/sh
-echo "$@" > {args_log}
-cat > {tmp}/prompt
-{"sleep 100" if hang else ""}
-{SEARCH_LINE if search else ""}
-printf '%s\\n' '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"{reply}"}}}}}}'
-printf '%s\\n' '{{"type":"result","is_error":false,"result":"{reply}"}}'
-""")
-    fake.chmod(0o755)
-    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_TEST_NOLAUNCH="1", PHANTOM_VOICE_CLAUDE=str(fake), XDG_STATE_HOME=str(tmp), **(extra_env or {}))
+    delta = '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"' + reply + '"}}}'
+    result = '{"type":"result","is_error":false,"result":"' + reply + '"}'
+    fake.write_text(f"""import sys, time
+from pathlib import Path
+Path({str(args_log)!r}).write_text(" ".join(sys.argv[1:]), encoding="utf-8")
+Path({str(tmp / "prompt")!r}).write_text(sys.stdin.read(), encoding="utf-8")
+if {hang}:
+    time.sleep(100)
+if {search}:
+    print({SEARCH_LINE!r}, flush=True)
+    time.sleep(1)
+print({delta!r}, flush=True)
+print({result!r}, flush=True)
+""", encoding="utf-8")
+    env = dict(os.environ, PHANTOM_VOICE_TEST_AUDIO=str(wav), PHANTOM_VOICE_TEST_NOPLAY="1", PHANTOM_VOICE_TEST_NOLAUNCH="1", PHANTOM_VOICE_CLAUDE=str(fake), XDG_STATE_HOME=str(tmp), PYTHONUTF8="1", **(extra_env or {}))
     py = os.environ.get("PHANTOM_VOICE_PYTHON", sys.executable)
-    try:
-        out = subprocess.run([py, "-m", "phantom_voice", "--no-orb"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=25).stdout
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or b"").decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+    out = run_app([py, "-m", "phantom_voice", "--no-orb", *(["--log"] if log else [])], env)
+    if log:  # then it writes to its log file, not here
+        file = tmp / "phantom-voice" / "phantom-voice.log"
+        out = file.read_text(encoding="utf-8", errors="replace") if file.exists() else ""
     print(out)
     prompt = (tmp / "prompt").read_text() if (tmp / "prompt").exists() else ""
     args = args_log.read_text() if args_log.exists() else ""
@@ -103,16 +124,20 @@ def main() -> int:
     checks["old voice: switched, said and kept"] = ("voice: classic" in old_voice and "saying: Okay, this is my old voice." in old_voice
                                                    and json.loads(scenario.settings or "{}").get("voice") == "classic")
     # "Open Firefox" is the app's own job: no question to Claude, the app started (here only logged), said in a few words.
-    opened, open_prompt, _ = scenario("never", question="Open Firefox.")
-    checks["open firefox: Claude is not asked"] = open_prompt == ""
-    checks["open firefox: launched and said"] = ("would run: gtk-launch firefox-esr" in opened
-                                                 and any("saying:" in l and "Firefox" in l for l in opened.splitlines()))
+    app, named, ran = (("calculator", "Calculator", "would open: calc.exe") if WINDOWS
+                       else ("firefox", "Firefox", "would run: gtk-launch firefox-esr"))
+    opened, open_prompt, _ = scenario("never", question=f"Open {named}.")
+    checks["open an app: Claude is not asked"] = open_prompt == ""
+    checks["open an app: launched and said"] = ran in opened and any("saying:" in l and named in l for l in opened.splitlines())
     # Anything less plain goes to Claude, which may start its reply with an ACTION line: done, and never spoken.
-    acted, _, _ = scenario("ACTION: open_app firefox\\n[upbeat] Opening Firefox for you!\\n",
+    acted, _, _ = scenario(f"ACTION: open_app {app}\\n[upbeat] Opening {named} for you!\\n",
                            question="Open something I can browse the web with.")
-    checks["ACTION line: done"] = "would run: gtk-launch firefox-esr" in acted
-    checks["ACTION line: never spoken"] = ("saying: Opening Firefox for you!" in acted
+    checks["ACTION line: done"] = ran in acted
+    checks["ACTION line: never spoken"] = (f"saying: Opening {named} for you!" in acted
                                            and not any("saying" in l and "ACTION" in l for l in acted.splitlines()))
+    # As started from the menu: with --log, everything goes to a file.
+    logged, _, _ = scenario("Two plus two is four.\\n", log=True)
+    checks["--log: starts, and the log has the conversation"] = "saying: Two plus two is four" in logged
     for name, ok in checks.items():
         print(("ok   " if ok else "FAIL ") + name)
     return 0 if all(checks.values()) else 1

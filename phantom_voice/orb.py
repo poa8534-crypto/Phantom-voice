@@ -7,6 +7,8 @@ import threading
 import time
 from pathlib import Path
 
+from . import osdep
+
 HERE = Path(__file__).parent
 HIDE_AFTER = 2.5  # seconds back at "waiting" before the orb sinks away
 PHASE = {"wait": "listening", "listen": "listening", "think": "thinking", "speak": "speaking"}
@@ -53,7 +55,9 @@ class Orb(NoOrb):
         self.restarted: list[float] = []
 
     def _start(self):
-        proc = subprocess.Popen(["/usr/bin/python3", str(HERE / "orb_window.py")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        # Linux: the system's Python, which has GTK. Windows: our own, which has Qt.
+        host = [sys.executable, str(HERE / "orb_window_win.py")] if osdep.WINDOWS else ["/usr/bin/python3", str(HERE / "orb_window.py")]
+        proc = subprocess.Popen(host, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, **osdep.quiet())
 
         def read() -> None:
             for line in proc.stdout:

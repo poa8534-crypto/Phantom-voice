@@ -70,6 +70,10 @@ from pathlib import Path
 
 import numpy as np
 
+import osdep  # run as a script, so this folder is on the path (as for chimes)
+
+WINAUDIO = [sys.executable, str(Path(__file__).with_name("winaudio.py"))]
+
 DATA = Path(os.environ.get("PHANTOM_VOICE_DIR", Path.home() / ".local/share/phantom-voice"))
 if "PHANTOM_VOICE_DIR" not in os.environ and not DATA.exists() and (Path.home() / ".local/share/ctfdeck/voice").exists():
     DATA = Path.home() / ".local/share/ctfdeck/voice"  # models from the earlier install are reused, not downloaded again
@@ -615,7 +619,7 @@ class Speaker:
         self.ended_at = time.monotonic() + 0.9  # while the chime plays, and a moment after, the room echo is not you
         try:
             tone = chimes.render(CHIME_SOUND)
-            p = subprocess.Popen(["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(chimes.RATE), "--channels", "1", "--format", "s16", "-"], stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            p = subprocess.Popen(play_command(chimes.RATE, target), stdin=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
             p.stdin.write((tone * 32767).astype(np.int16).tobytes())
             p.stdin.close()
             p.wait(timeout=5)
@@ -655,12 +659,12 @@ class Speaker:
     def _open(self, speech_id: int) -> None:
         target = pick_sink(self.address)  # looked up each time: a headset's nodes are rebuilt when it changes mode
         if os.environ.get("PHANTOM_VOICE_TEST_NOPLAY"):
-            cmd = ["cat"]  # tests: the sound goes nowhere
+            cmd = [sys.executable, "-c", "import sys; sys.stdin.buffer.read()"] if osdep.WINDOWS else ["cat"]  # tests: the sound goes nowhere
             out = subprocess.DEVNULL
         else:
-            cmd = ["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(self.rate), "--channels", "1", "--format", "s16", "--latency", "60ms", "-"]
+            cmd = play_command(self.rate, target, "60ms")
             out = None
-        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL, **osdep.quiet())
         with self.lock:
             self.player = proc
             self.player_id = speech_id
@@ -786,7 +790,7 @@ class EchoCanceller:
 
     @staticmethod
     def available() -> bool:
-        return shutil.which("pipewire") is not None and any(Path(p).exists() for p in (
+        return not osdep.PORTAUDIO and shutil.which("pipewire") is not None and any(Path(p).exists() for p in (
             "/usr/lib/x86_64-linux-gnu/spa-0.2/aec/libspa-aec-webrtc.so", "/usr/lib/spa-0.2/aec/libspa-aec-webrtc.so", "/usr/lib64/spa-0.2/aec/libspa-aec-webrtc.so"))
 
     def start(self, mic: str, speaker: str | None = None) -> bool:
@@ -858,6 +862,8 @@ ECHO = EchoCanceller()
 
 def rank_source(name: str) -> int:
     """Lower is better. A headset you are wearing beats a jack with nothing plugged into it."""
+    if name.startswith("headset:"):
+        return 1
     if name.startswith("bluez_input"):
         return 0
     if ".usb-" in name or name.startswith("alsa_input.usb"):
@@ -867,6 +873,8 @@ def rank_source(name: str) -> int:
 
 def pick_source() -> tuple[str, str] | None:
     """The microphone to use, as (node name, description): a headset first, else the first real input."""
+    if osdep.PORTAUDIO:
+        return portaudio_source()
     try:
         nodes = json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout)
     except Exception:  # noqa: BLE001
@@ -881,7 +889,38 @@ def pick_source() -> tuple[str, str] | None:
     return (found[0][1], found[0][2]) if found else None
 
 
+def portaudio_source() -> tuple[str, str] | None:
+    """The system's default microphone (chosen in the system's own sound settings). "headset:" marks a headset worn
+    with its own earphones, the one case where she can be interrupted."""
+    import winaudio
+
+    try:
+        found = json.loads(subprocess.run([*WINAUDIO, "list"], capture_output=True, text=True, timeout=20, **osdep.quiet()).stdout)
+    except Exception:  # noqa: BLE001
+        return None
+    if not found.get("mic"):
+        return None
+    return ("headset:" if winaudio.is_headset(found) else "default:") + found["mic"], found["mic"]
+
+
+def play_command(rate: int, target: str | None = None, latency: str | None = None) -> list[str]:
+    """A program that plays raw 16-bit mono sound given on its standard input."""
+    if osdep.PORTAUDIO:
+        return [*WINAUDIO, "play", str(rate)]
+    return ["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(rate), "--channels", "1",
+            "--format", "s16", *(["--latency", latency] if latency else []), "-"]
+
+
+def record_command(source: str, latency: str | None = None) -> list[str]:
+    if osdep.PORTAUDIO:
+        return [*WINAUDIO, "record", str(RATE)]
+    return ["pw-record", "--target", source, "--rate", str(RATE), "--channels", "1", "--format", "s16",
+            *(["--latency", latency] if latency else []), "-"]
+
+
 def _dump() -> list:
+    if osdep.PORTAUDIO:
+        return []  # no PipeWire: nothing to switch, and the speaker is the system's default
     try:
         return json.loads(subprocess.run(["pw-dump"], capture_output=True, text=True, timeout=5).stdout)
     except Exception:  # noqa: BLE001
@@ -946,6 +985,8 @@ def read_audio(proc: subprocess.Popen, n: int, timeout: float = 2.0) -> bytes:
 
     A plain read has no time limit: a headset whose stream stalls would leave the listener waiting forever.
     """
+    if osdep.PORTAUDIO:
+        return _read_queued(proc, n, timeout)
     import select
 
     got = b""
@@ -958,6 +999,44 @@ def read_audio(proc: subprocess.Popen, n: int, timeout: float = 2.0) -> bytes:
         if not chunk:
             return got  # the recorder ended
         got += chunk
+    return got
+
+
+def _read_queued(proc: subprocess.Popen, n: int, timeout: float) -> bytes:
+    """The same, with a thread doing the reading: for systems where select() cannot watch a pipe."""
+    chunks = getattr(proc, "_chunks", None)
+    if chunks is None:
+        chunks = proc._chunks = queue.Queue(maxsize=200)
+        proc._left = b""
+
+        def pump(fd: int) -> None:
+            while True:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    chunk = b""
+                while True:
+                    try:
+                        chunks.put(chunk, timeout=0.5)
+                        break
+                    except queue.Full:
+                        if proc.poll() is not None:
+                            return
+                if not chunk:
+                    return
+
+        threading.Thread(target=pump, args=(proc.stdout.fileno(),), daemon=True).start()
+    got = proc._left
+    while len(got) < n:
+        try:
+            chunk = chunks.get(timeout=timeout)
+        except queue.Empty:
+            break
+        if not chunk:
+            chunks.put(b"")  # stays ended
+            break
+        got += chunk
+    got, proc._left = got[:n], got[n:]
     return got
 
 
@@ -1227,14 +1306,10 @@ class Listener:
     def _open_stream(self) -> subprocess.Popen:
         test_audio = os.environ.get("PHANTOM_VOICE_TEST_AUDIO")  # tests only: a WAV file in place of the microphone
         if test_audio:
-            proc = subprocess.Popen([sys.executable, str(Path(__file__).parent / "bench" / "feed_wav.py"), test_audio], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            proc = subprocess.Popen([sys.executable, str(Path(__file__).parent / "bench" / "feed_wav.py"), test_audio], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
             self.proc = proc
             return proc
-        proc = subprocess.Popen(
-            ["pw-record", "--target", self.source, "--rate", str(RATE), "--channels", "1", "--format", "s16", "--latency", "32ms", "-"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-        )
+        proc = subprocess.Popen(record_command(self.source, "32ms"), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
         self.proc = proc
         return proc
 
@@ -1478,7 +1553,7 @@ def serve() -> None:
     trim_memory()  # the temporary copies made while loading the models are freed: give the pages back
     atexit.register(restore_headsets)
     threading.Thread(target=memory_guard, args=(listener, rec, speaker), name="memory-guard", daemon=True).start()
-    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+    for sig in filter(None, (signal.SIGTERM, signal.SIGINT, getattr(signal, "SIGHUP", None))):  # no SIGHUP on Windows
         signal.signal(sig, lambda *_: sys.exit(0))
     emit(event="ready", stt=STT_MODEL, voice=f"{speaker.engine_name}:{speaker.engine_label}", wake=wake.phrase if wake else None, load_ms=int((time.monotonic() - _START) * 1000))
 
@@ -1629,7 +1704,7 @@ def mic_check(seconds: float) -> int:
     if not picked:
         return 1
     source = picked[0]
-    proc = subprocess.Popen(["pw-record", "--target", source, "--rate", str(RATE), "--channels", "1", "--format", "s16", "-"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    proc = subprocess.Popen(record_command(source), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, **osdep.quiet())
     levels = []
     end = time.monotonic() + seconds
     while time.monotonic() < end:

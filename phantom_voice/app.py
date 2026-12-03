@@ -12,7 +12,7 @@ from pathlib import Path
 
 import re
 
-from . import tasks
+from . import osdep, tasks
 from .screen import Action as ScreenAction, Screen, forget as forget_picture
 from . import commands
 from .brain import Brain
@@ -39,7 +39,9 @@ CLASSIC_MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.95, "sorry": 0.9
 CLASSIC_MOOD_PITCH = {"calm": 1.0, "upbeat": 1.04, "careful": 0.98, "sorry": 0.97, "curious": 1.02}
 VOICES = ("expressive", "classic")
 SPEED_MIN, SPEED_MAX, SPEED_STEP = 0.7, 1.6, 0.15
-RECHECK_EVERY = 10.0   # seconds between looks for a (better) microphone while waiting for the wake phrase
+# seconds between looks for a (better) microphone while waiting for the wake phrase. Through PortAudio a look starts a
+# Python process, so it is done far less often.
+RECHECK_EVERY = 60.0 if osdep.PORTAUDIO else 10.0
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "phantom-voice"
 # Phantom's own voice worker: while it runs, Phantom answers "Hey Jarvis" and this one stays quiet.
 PHANTOM_WORKER = "/ctfdeck/voice/worker.py"
@@ -175,7 +177,8 @@ class Worker:
     def __init__(self, events: "queue.Queue[dict]") -> None:
         env = os.environ.copy()
         self.proc = subprocess.Popen([sys.executable, str(HERE / "worker.py")], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, text=True, bufsize=1, env=env)
+                                     stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                     bufsize=1, env=env, **osdep.quiet())
         threading.Thread(target=self._read, args=(events,), daemon=True).start()
 
     def _read(self, events) -> None:
@@ -223,7 +226,11 @@ class Assistant:
         self.progress_at = time.monotonic()
         self.next_check = 0.0
         self.restarts: list[float] = []
-        self.desktop = Desktop(log=self.log)  # open apps, volume, ... (desktop.py)
+        if osdep.WINDOWS:
+            from .desktop_win import WindowsDesktop
+            self.desktop = WindowsDesktop(log=self.log)
+        else:
+            self.desktop = Desktop(log=self.log)  # open apps, volume, ... (desktop.py)
         self.memory = self.brain.memory = commands.Memory()  # notes kept between sessions (commands.py)
         self.after: str | None = None  # "dismiss" / "quit": done when the goodbye has been said
         self.after_at = 0.0
@@ -444,6 +451,10 @@ class Assistant:
         sact = None if operate else self.screen.parse(question)
         if self.force_look is not None:  # the model asked for a picture: take it, then answer with it
             sact, self.force_look = ScreenAction("look", self.screen.known_or(self.force_look)), None
+        if osdep.WINDOWS and (sact is not None or operate):
+            self.force_look = None
+            self.answer_at_once(question, lambda: ("I can't see or work your screen on Windows yet.", "sorry"))
+            return
         if sact is not None and sact.kind == "look":
             # "What's in my terminal?", "what am I looking at?": take a picture, then answer it like any question.
             look, sact = sact.what, None
@@ -463,7 +474,7 @@ class Assistant:
                 return line, "upbeat" if ok else "sorry"
             self.answer_at_once(question, change)
             return
-        if (intent := tasks.match(question)) is not None:
+        if not osdep.WINDOWS and (intent := tasks.match(question)) is not None:  # the tasks live on the Linux PC
             if intent == "read_report":
                 self.read_report(question)  # read the existing report aloud and keep talking about it
             else:
@@ -686,6 +697,8 @@ class Assistant:
                 self.log("action dropped (more than", MAX_ACTIONS, "in one reply):", verb, arg)
                 continue
             a = check_action(verb, arg)
+            if a is not None and osdep.WINDOWS and a.verb in ("computer", "look"):
+                a = None
             if a is None:
                 self.log("action refused (not allowed):", verb, arg)
                 continue
@@ -722,6 +735,8 @@ class Assistant:
     @staticmethod
     def phantom_running() -> bool:
         """A Python process running Phantom's voice worker (not, say, an editor with the file open)."""
+        if osdep.WINDOWS:
+            return False  # Phantom itself does not run on Windows
         for proc in Path("/proc").iterdir():
             if not proc.name.isdigit():
                 continue
@@ -783,6 +798,8 @@ class Assistant:
 
 def single_instance() -> bool:
     """Only one copy listens: started with the computer and again from the menu must not answer twice."""
+    if osdep.WINDOWS:
+        return osdep.hold_port()
     import fcntl
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     global _LOCK
@@ -804,6 +821,7 @@ def log_to_file_if_unattended() -> None:
     global _logging
     _logging = True
     os.umask(0o077)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
     STATE_DIR.chmod(0o700)
     rotate_log(force_open=True)
 
@@ -815,7 +833,11 @@ def rotate_log(force_open: bool = False) -> None:
     if not (big or force_open):
         return
     if big:
-        LOG.replace(LOG.with_suffix(".log.1"))
+        try:
+            LOG.replace(LOG.with_suffix(".log.1"))
+        except OSError:  # Windows will not rename a file another program of ours still has open
+            if not force_open:
+                return
     f = open(LOG, "a", buffering=1)
     LOG.chmod(0o600)
     os.dup2(f.fileno(), 1)  # the worker and the orb write here too: they share this file

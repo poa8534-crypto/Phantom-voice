@@ -7,12 +7,12 @@ which the app checks and does itself (desktop.py), only from the start of the re
 """
 import json
 import os
-import shutil
-import signal
 import subprocess
 import tempfile
 import threading
 from typing import Callable
+
+from . import osdep
 
 SYSTEM = """You are Phantom, a warm, quick-witted voice assistant. Your reply is spoken aloud, so talk like a
 person in a real conversation: contractions, natural rhythm, a mix of short and longer sentences. Show some life:
@@ -41,6 +41,25 @@ not at the very start are ignored. Never say you cannot open apps or control the
 do. You CAN look at the user's screen. When their question may be about something visible on it (a number, a reading, an error, text, a page, "my GPU temperature", "what does this say") and you cannot know it otherwise, do not say you cannot see: reply with ONLY one line `ACTION: look <app or window name, or screen>` and nothing else; the app then shows you a picture and asks again. You can also flash a yellow frame round a window (the app does it for "can you see my chrome"). You CAN operate the screen: when the user wants you to click, press buttons, type into an app, scroll, tick, fill a form, switch tabs or otherwise use something on the screen ("do 2 plus 2 on the calculator", "press play", "click the blue button", "scroll down"), reply with ONLY the line `ACTION: computer` and nothing else; the app then hands the screen to its controller, which asks first before anything risky. When the user only asks WHETHER or WHY you can do something ("can you press buttons?", "why can't you click?", "do you see my screen?"), answer in words, yes you can, and ask what to press: never use an ACTION line for a question about your abilities. Never say you cannot click or press buttons. Nothing else: you cannot run commands, delete files, or shut down or restart the computer.
 If you used the web, end with one line per source: `SRC: https://...` (shown, never spoken).
 If you do not know, say so briefly. When an action would need the user's approval, ask: Should I proceed?"""
+# On Windows far less can be done, and the model must not claim or try the rest.
+WINDOWS_CONTROL = """You CAN open apps, web pages and folders on the user's Windows computer, change the volume, control the
+music and lock the screen. To do so, start your reply (before anything else, and without searching the web first) with
+up to three lines, one per action, exactly like `ACTION: open_app notepad`:
+  ACTION: open_app <app name, as in the Start menu>
+  ACTION: open_url <https:// address>
+  ACTION: open_folder <folder inside the home folder, like ~/Downloads>
+  ACTION: volume <up | down | mute>      ACTION: media <play | pause | toggle | next | previous>
+  ACTION: lock_screen
+then say in a few words what you are doing. ACTION lines are never spoken; any not at the very start are ignored.
+You CANNOT yet see the screen, click or type, close or switch apps, take screenshots, set the volume to a number or run
+commands on this computer: say so plainly if asked, and never write an ACTION line for them. """
+
+
+def windows_system() -> str:
+    head, rest = SYSTEM.split("You CAN control the user's desktop:", 1)
+    return head + WINDOWS_CONTROL + rest[rest.index("\nIf you used the web"):]
+
+
 # The expressive voice (the default) is told to tag each sentence's mood; the classic voice guesses it from the words,
 # so its prompt is exactly the earlier one.
 TAGS = """Your tone of voice follows tags: start EVERY sentence with one mood tag, [calm], [upbeat], [curious], [careful] or
@@ -58,7 +77,8 @@ class Brain:
     final_only = False  # the reply being handed over was not streamed (no actions from it)
 
     def system(self) -> str:
-        return SYSTEM.replace("{tags}", TAGS if self.voice != "classic" else "").replace("{speed}", f"{self.speed:.2f}")
+        text = windows_system() if osdep.WINDOWS else SYSTEM
+        return text.replace("{tags}", TAGS if self.voice != "classic" else "").replace("{speed}", f"{self.speed:.2f}")
 
     def __init__(self, program: str = os.environ.get("PHANTOM_VOICE_CLAUDE", "claude"), history: int = 24,
                  computer: bool | None = None) -> None:
@@ -72,6 +92,8 @@ class Brain:
         # Computer use (computer.py): requests to act on the screen go to a second Claude with the axuse tools.
         # On by default when axuse is installed; PHANTOM_VOICE_COMPUTER=0 turns it off.
         self.computer = None
+        if osdep.WINDOWS:
+            computer = False  # the screen controller is built on X11
         if computer is None:
             computer = os.environ.get("PHANTOM_VOICE_COMPUTER", "1") != "0"
         if computer:
@@ -79,7 +101,7 @@ class Brain:
             self.computer = Computer.for_brain(self)
 
     def available(self) -> bool:
-        return shutil.which(self.program) is not None
+        return osdep.find_claude(self.program) is not None
 
     def cancel(self) -> None:
         self.generation += 1
@@ -88,10 +110,7 @@ class Brain:
             self.computer.kill()
         p = self.proc
         if p and p.poll() is None:
-            try:
-                os.killpg(p.pid, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
+            osdep.kill_group(p)
 
     context = ""  # a document the user is currently looking at / listening to; prepended so questions are about it
 
@@ -140,7 +159,7 @@ class Brain:
     def command(self, cwd: str) -> list[str]:
         # With a picture the only tool is Read, and only for that one file: nothing on the screen can send it elsewhere.
         tool = f"Read(/{self.image})" if self.image else "WebSearch"
-        return [self.program, "-p", "--safe-mode", "--tools", "Read" if self.image else "WebSearch", "--allowedTools", tool,
+        return [*osdep.claude_argv(self.program), "-p", "--safe-mode", "--tools", "Read" if self.image else "WebSearch", "--allowedTools", tool,
                 "--strict-mcp-config", "--no-session-persistence", "--system-prompt", self.system(),
                 "--output-format", "stream-json", "--verbose", "--include-partial-messages"]
 
@@ -153,10 +172,11 @@ class Brain:
         with tempfile.TemporaryDirectory(prefix="phantom-voice-") as cwd:
             cmd = self.command(cwd)
             self.proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                         stderr=subprocess.PIPE, text=True, start_new_session=True)
+                                         stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                         start_new_session=True, **osdep.quiet())
             p = self.proc
             if cancelled.is_set():  # cancelled while it was starting
-                os.killpg(p.pid, signal.SIGKILL)
+                osdep.kill_group(p)
             threading.Thread(target=lambda: (p.stdin.write(self.prompt(question)), p.stdin.close()), daemon=True).start()
             err: list[str] = []
             threading.Thread(target=lambda: err.append(p.stderr.read()), daemon=True).start()

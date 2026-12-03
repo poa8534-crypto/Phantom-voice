@@ -1,5 +1,7 @@
 # Phantom Voice
 
+Windows: see [WINDOWS.md](WINDOWS.md) (new, with fewer features).
+
 A voice assistant for Linux. Say **"Hey Jarvis"**, ask anything, hear the answer. It can search the web, and open
 apps, folders and web pages, switch between windows, change the volume and the music, take a screenshot or lock the
 screen.
