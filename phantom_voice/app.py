@@ -195,6 +195,7 @@ class Worker:
 
 
 class Assistant:
+    memory = None  # commands.Memory, set in __init__
     force_look: str | None = None  # the model asked to see the screen
     force_computer = False  # the model asked to operate the screen (click, type, scroll ...)
     last_question = ""
@@ -398,7 +399,8 @@ class Assistant:
     def remember(self, question: str, cmd: tuple[str, str]) -> None:
         kind, arg = cmd
         say = (self.memory.add(arg) if kind == "remember" else self.memory.forget(arg) if kind == "forget"
-               else self.memory.clear() if kind == "forget_all" else self.memory.recall())
+               else self.memory.clear() if kind == "forget_all" else self.memory.restore() if kind == "restore"
+               else self.memory.recall())
         self.answer_at_once(question, lambda: (say, "upbeat" if kind == "remember" else "calm"))
 
     def ask(self, question: str) -> None:
@@ -408,9 +410,11 @@ class Assistant:
         if not forced and (kind := commands.self_command(question)) is not None:
             self.leave(question, kind)
             return
-        if not forced and (mem := commands.memory_command(question)) is not None:
+        if not forced and (mem := commands.memory_command(question, bool(self.memory and self.memory.can_restore()))) is not None:
             self.remember(question, mem)
             return
+        if self.memory is not None and not forced:
+            self.memory.last_forgotten = []  # any other turn closes the "bring that back" window
         new = speed_command(question, self.speed)
         if new is not None:
             # Done here, at once: no need to ask the model to talk faster.
@@ -648,6 +652,7 @@ class Assistant:
             if self.phantom_running():
                 self.paused = True
                 self.log("Phantom's voice is on: staying quiet until it stops")
+                self.worker.send(cmd="disarm")  # the microphone is not hers now: close it, and the guard frees the models
                 self.set("wait")
             else:
                 self.to_wake()

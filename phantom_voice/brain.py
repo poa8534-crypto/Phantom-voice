@@ -115,7 +115,7 @@ class Brain:
         # Older turns are shortened, the last three kept whole: a longer memory without a huge prompt.
         recent = self.turns[-self.keep:]
         earlier = "".join(f"User: {q[:300]}\nPhantom: {a if i >= len(recent) - 3 else a[:240]}\n" for i, (q, a) in enumerate(recent))
-        notes = self.memory.prompt_block() if self.memory is not None else ""
+        notes = self.memory.prompt_block(question) if self.memory is not None else ""
         return (shot + notes + self.context + (f"Earlier in this conversation:\n{earlier}\n" if earlier else "")
                 + f"User now says: {question}")
 

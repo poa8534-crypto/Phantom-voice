@@ -81,6 +81,68 @@ class MemoryCommands(unittest.TestCase):
             p.write_text("{not json")
             self.assertEqual(c.Memory(p).notes, [])
 
+    def test_relevant_notes_come_first_even_when_old(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = c.Memory(Path(d) / "m.json")
+            m.add("my sister Priya lives in Pune")
+            for i in range(60):
+                m.add(f"filler note about something else number {i} " + "x" * 80)
+            block = m.prompt_block("where does Priya live?")
+            self.assertLess(block.index("Priya"), block.index("filler"))
+            self.assertLessEqual(len(block), c.PROMPT_CHARS + 400)
+
+    def test_a_recent_forget_can_be_undone_and_leaves_nothing_on_disk(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = c.Memory(Path(d) / "m.json")
+            m.add("the wifi code is on the fridge")
+            self.assertFalse(m.can_restore())
+            self.assertIn("forgotten", m.forget("wifi"))
+            self.assertEqual(sorted(x.name for x in Path(d).iterdir()), ["m.json"])
+            self.assertNotIn("fridge", (Path(d) / "m.json").read_text())
+            self.assertTrue(m.can_restore())
+            self.assertIn("back", m.restore())
+            self.assertEqual(len(m.notes), 1)
+            self.assertIn("nothing", m.restore())
+            m.forget("wifi"); m.forgot_at -= c.UNDO_WINDOW + 1
+            self.assertFalse(m.can_restore())
+            self.assertIn("nothing", m.restore())
+
+    def test_undo_that_is_for_the_screen_unless_she_just_forgot_something(self):
+        self.assertIsNone(c.memory_command("undo that"))
+        self.assertIsNone(c.memory_command("bring it back"))
+        self.assertEqual(c.memory_command("bring that back", can_restore=True), ("restore", ""))
+        self.assertEqual(c.memory_command("undo that", can_restore=True), ("restore", ""))
+        self.assertIsNone(c.memory_command("bring me the report", can_restore=True))
+
+    def test_review_cases(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = c.Memory(Path(d) / "m.json")
+            for n in ("call mom on sunday", "something about the weather", "parking spot B4"):
+                m.add(n)
+            self.assertEqual(c.memory_command("forget all"), ("forget_all", ""))
+            self.assertIsNone(c.memory_command("forget the"))
+            self.assertIsNone(c.memory_command("forget everything I just said"))
+            self.assertIsNone(c.memory_command("remember when we went to goa"))
+            self.assertIsNone(c.memory_command("remember the password I gave you?"))
+            self.assertIsNone(c.memory_command("note this"))
+            self.assertEqual(c.memory_command("remember my locker is 42")[0], "remember")
+            self.assertIn("don't have", m.forget("he"))  # whole words only: not "the", "something"
+            self.assertEqual(len(m.notes), 3)
+            m2 = c.Memory(Path(d) / "m3.json")
+            m2.add("x note"); m2.forget("x note"); m2.clear()  # clearing nothing keeps the undo
+            self.assertTrue(m2.can_restore())
+            self.assertIn("<notes>", m.prompt_block())
+
+    def test_restoring_into_a_full_memory_keeps_the_newest(self):
+        with tempfile.TemporaryDirectory() as d:
+            m = c.Memory(Path(d) / "m.json")
+            for i in range(c.MAX_NOTES):
+                m.add(f"note {i}")
+            m.clear(); m.add("brand new")
+            m.restore()
+            self.assertIn("brand new", [n["text"] for n in m.notes])
+            self.assertEqual(len(m.notes), c.MAX_NOTES)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -92,6 +92,15 @@ def ort_options(threads: int):
     return opts
 
 
+def stock_kokoro(model: str, voices: str):
+    """The unpatched Kokoro, built with the same thread caps as the patched one (library defaults would use every core)."""
+    import onnxruntime as ort
+    from kokoro_onnx import Kokoro
+
+    return Kokoro.from_session(ort.InferenceSession(model, sess_options=ort_options(TTS_THREADS),
+                                                    providers=["CPUExecutionProvider"]), voices)
+
+
 def warm_up(rec, speaker) -> None:
     """She was just woken: have both models ready by the time you finish your sentence."""
     try:
@@ -113,8 +122,10 @@ def memory_guard(listener, rec, speaker) -> None:
         time.sleep(5)
         try:
             idle = time.monotonic() - _ACTIVE[0]
-            if (idle > IDLE_UNLOAD_S and listener.mode == "wake" and (rec.loaded or (speaker is not None and speaker.loaded))
+            if (idle > IDLE_UNLOAD_S and (listener.mode == "wake" or listener.proc is None) and (rec.loaded or (speaker is not None and speaker.loaded))
                     and not (speaker is not None and speaker.busy())):
+                if (listener.mode != "wake" and listener.proc is not None) or time.monotonic() - _ACTIVE[0] <= IDLE_UNLOAD_S:
+                    continue  # woken between the check and now: keep what the warm-up is loading
                 rec.unload()
                 if speaker is not None:
                     speaker.unload()
@@ -357,7 +368,7 @@ class KokoroEngine:
             self.pitch_inside = True
         except Exception as e:  # noqa: BLE001 - any surprise: the stock model, pitch shaped afterwards as before
             emit(event="error", message=f"pitch inside the voice model is not available ({e}); shaping it afterwards")
-            self.model = self.stock = Kokoro(str(model), str(voices))
+            self.model = self.stock = stock_kokoro(str(model), str(voices))
         # Her timbre stays; the melody of each mood leans toward a livelier stock voice.
         self.styles = prosody.mood_voices(self.model.voices, KOKORO_VOICE)
         self.prosody = prosody
@@ -419,7 +430,7 @@ class KokoroEngine:
 
         with self.lock:
             if self.stock is None:
-                self.stock = Kokoro(*self.paths)
+                self.stock = stock_kokoro(*self.paths)
         curve = contour(text, pitch)
         mean = float(curve.mean())
         samples, rate = self.stock.create(text, voice=KOKORO_VOICE, speed=max(0.5, min(2.0, speed / mean)), lang="en-us")
@@ -1087,22 +1098,19 @@ class WakeWord:
             chunk, self.buf = self.buf[: self.CHUNK], self.buf[self.CHUNK :]
             score = max(self.model.predict(chunk).values())
             self.since += 1
-            if self.verifier is not None and self.since > self.verifier_warmup and score < self.THRESHOLD:
-                # Your own "hey jarvis": the same rule its threshold was chosen with (HITS chunks in a row, no one-chunk
-                # shortcut), and not while the model's memory is still empty after a reset.
+            accepted = score >= self.THRESHOLD
+            if self.verifier is not None and self.since > self.verifier_warmup:
+                # Your own "hey jarvis": a chunk counts when the stock model OR the verifier accepts it, and HITS such
+                # chunks in a row fire (so neither detector resets the other's run). Not while the model's memory is
+                # still empty after a reset.
                 try:
-                    mine = self.verifier.prob(self.model)
+                    accepted = accepted or self.verifier.prob(self.model) >= self.verifier.threshold
                 except Exception:  # noqa: BLE001 - never let it stop the listening
-                    mine = 0.0
-                self.vhits = self.vhits + 1 if mine >= self.verifier.threshold else 0
-                if self.vhits >= self.HITS:
-                    found, self.vhits = float(mine), 0
-            else:
-                self.vhits = 0
+                    pass
             self._peak = max(self._peak, score)
-            self.hits = self.hits + 1 if score >= self.THRESHOLD else 0
+            self.hits = self.hits + 1 if accepted else 0
             if self.hits >= self.HITS or score >= self.FIRE_NOW:
-                found, self.hits = float(score), 0
+                found, self.hits = float(max(score, self.THRESHOLD if accepted else 0.0)), 0
         if self.debug and time.monotonic() - self._t >= 1.0:
             rms = (self._sumsq / max(1, self._n)) ** 0.5
             print(f"[wake] best score {self._peak:.2f} (needs {self.THRESHOLD}) | mic {20 * np.log10(max(rms, 1e-6)):.0f} dBFS", file=sys.stderr, flush=True)
