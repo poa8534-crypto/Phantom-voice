@@ -243,6 +243,66 @@ def say(text):
             f"printf '%s\\n' '{{\"type\":\"result\",\"is_error\":false,\"result\":\"{text}\"}}'")
 
 
+class BackgroundAccessibility(unittest.TestCase):
+    """Desktop accessibility calls name a window by pid: the gate must judge THAT window, not the one in front."""
+
+    SEND = json.dumps({"app": "mail", "nodes": [{"ref": "ax0.1", "role": "button", "name": "Send"},
+                                                 {"ref": "ax0.2", "role": "button", "name": "Cancel"}]})
+    CALC = json.dumps({"app": "mate-calc", "nodes": [{"ref": "ax0.1", "role": "button", "name": "Send"}]})
+
+    def policy(self, front="Navigator Firefox", windows=None):
+        windows = windows or {}
+        p = Policy(active_window=lambda: front)
+        p.window_of_pid = lambda pid: windows.get(int(pid))
+        return p
+
+    def snap(self, p, pid, text):
+        self.assertIsNone(p.check("ax_desktop_ax_snapshot", {"pid": pid})[0])
+        p.learn(text)
+
+    def test_clicking_send_by_accessibility_needs_the_owners_yes(self):
+        p = self.policy()
+        self.snap(p, 10, self.SEND)
+        self.assertIn("yes", p.check("ax_desktop_ax_click", {"pid": 10, "ref": "ax0.1"})[0])
+        self.assertIsNone(p.check("ax_desktop_ax_click", {"pid": 10, "ref": "ax0.2"})[0])
+
+    def test_a_ref_seen_under_another_spelling_of_the_window_is_still_judged(self):
+        p = self.policy()
+        p.check("ax_desktop_ax_snapshot", {"name": "Thunderbird"}); p.learn(self.SEND)
+        self.assertIsNotNone(p.check("ax_desktop_ax_click", {"pid": 4242, "ref": "ax0.1"})[0])
+        self.assertIsNotNone(p.check("ax_desktop_ax_click", {"name": "Thunderbird", "pid": 999, "ref": "ax0.1"})[0])
+
+    def test_an_unknown_ref_or_bad_pid_is_refused(self):
+        p = self.policy(windows={5: "calc"})
+        self.assertIn("snapshot", p.check("ax_desktop_ax_click", {"pid": 5, "ref": "ax0.9"})[0])
+        self.assertIsNotNone(p.check("ax_desktop_ax_set", {"pid": [1], "ref": "ax0.9", "value": "a"})[0])
+
+    def test_a_read_reply_never_overwrites_a_snapshot(self):
+        p = self.policy()
+        self.snap(p, 1, self.SEND)
+        p.check("ax_desktop_ax_read", {"pid": 2, "ref": "ax0.1"}); p.learn(json.dumps({"ref": "ax0.1", "role": "text"}))
+        self.assertIsNotNone(p.check("ax_desktop_ax_click", {"pid": 1, "ref": "ax0.1"})[0])
+
+    def test_a_pid_with_no_window_is_refused_not_the_front_window_checked(self):
+        p = self.policy(front="Navigator Firefox")
+        self.snap(p, 77, json.dumps({"nodes": [{"ref": "ax0.9", "role": "text", "name": "x"}]}))
+        self.assertIn("process", p.check("ax_desktop_ax_set", {"pid": 77, "ref": "ax0.9", "value": "a"})[0])
+
+    def test_setting_text_checks_the_window_it_names_not_the_one_in_front(self):
+        windows = {30: "qterminal QTerminal - ~", 40: "Mate-calc Calculator"}
+        p = self.policy(front="Navigator Firefox", windows=windows)
+        p.learn(json.dumps({"nodes": [{"ref": "ax0.1", "role": "text", "name": "x"}]}))
+        self.assertIsNotNone(p.check("ax_desktop_ax_set", {"pid": 30, "ref": "ax0.1", "value": "ls"})[0])
+        self.assertIsNone(p.check("ax_desktop_ax_set", {"pid": 40, "ref": "ax0.1", "value": "12"})[0])
+
+    def test_a_calculator_behind_a_terminal_can_still_be_set(self):
+        p = self.policy(front="qterminal QTerminal - ~", windows={40: "Mate-calc Calculator"})
+        p.learn(json.dumps({"nodes": [{"ref": "ax0.1", "role": "text", "name": "x"}]}))
+        self.assertIsNone(p.check("ax_desktop_ax_set", {"pid": 40, "ref": "ax0.1", "value": "12"})[0])
+        # no pid or name: it acts on the front window, which is the terminal
+        self.assertIsNotNone(p.check("ax_desktop_ax_set", {"ref": "ax0.1", "value": "12"})[0])
+
+
 class Turns(unittest.TestCase):
     def brain(self, body):
         f, d = fake_claude(body)
@@ -255,7 +315,7 @@ class Turns(unittest.TestCase):
         heard, log = [], io.StringIO()
         with redirect_stdout(log):
             reply = b.ask("click the play button in the browser", heard.append)
-        self.assertTrue(heard[0].startswith("[calm] On it."), "a short line at once")
+        self.assertTrue(any(heard[0].startswith("[calm] " + a) for a in computer.ACK_DO), "a short line at once")
         self.assertEqual(reply, "[calm] The video is playing.")
         self.assertIn("--restricted", (d / "args").read_text())
         self.assertIn("computer: #1 ax_desktop_windows", log.getvalue())
@@ -275,7 +335,7 @@ class Turns(unittest.TestCase):
             self.assertIsNotNone(b.computer.pending)
             heard = []
             b.ask("yes go ahead", heard.append)
-        self.assertEqual(heard[0], "[calm] Okay, going ahead.\n\n")
+        self.assertIn(heard[0], [f"[calm] {a}\n\n" for a in computer.ACK_YES])
         cfg = json.loads((d / "mcp.json").read_text())
         self.assertEqual(cfg["mcpServers"]["axuse"]["env"]["PHANTOM_CU_APPROVED"], "1")
         self.assertIn("fill in this form and send it", (d / "args").read_text() + str(b.turns))
@@ -337,6 +397,43 @@ class Turns(unittest.TestCase):
             b.ask("stop", heard.append)
         self.assertEqual(heard, ["[calm] Okay, stopped."])
         self.assertFalse((d / "args").exists())
+
+
+
+
+class Acknowledgements(unittest.TestCase):
+    def test_varied_and_never_the_same_twice_in_a_row(self):
+        lines = [computer.start_line("click the play button", False) for _ in range(40)]
+        self.assertTrue(set(lines) <= set(computer.ACK_DO))
+        self.assertGreaterEqual(len(set(lines)), 5)
+        self.assertTrue(all(a != b for a, b in zip(lines, lines[1:])))
+        self.assertIn(computer.start_line("what's on my screen", False), computer.ACK_LOOK)
+        self.assertIn(computer.start_line("yes", True), computer.ACK_YES)
+
+    def test_focus_tasks_are_not_undone(self):
+        for t in ("open the calculator", "switch to chrome", "bring up the terminal", "close this window", "maximize it"):
+            self.assertTrue(computer._FOCUSY.search(computer.words(t)), t)
+        for t in ("do 6 plus 3 on the calculator", "press play", "click the blue button", "scroll down", "type hello in the box"):
+            self.assertFalse(computer._FOCUSY.search(computer.words(t)), t)
+
+    def test_restore_does_nothing_without_a_window_or_when_already_in_front(self):
+        self.assertFalse(computer.restore_window(None))
+        self.assertFalse(computer.restore_window(computer.active_window()))
+
+    def test_prompt_puts_accessibility_first_and_says_when_it_cannot_see(self):
+        self.assertIn("ACCESSIBILITY FIRST", computer.SYSTEM)
+        self.assertIn("ax_desktop_ax_click with {pid, ref}", computer.SYSTEM)
+        self.assertIn("NOT its text", computer.SYSTEM)
+        self.assertIn("cannot see inside", computer.SYSTEM)
+
+    def test_the_gate_lets_every_accessibility_tool_through(self):
+        from phantom_voice import axuse_gate
+        for tool in ("ax_desktop_ax_snapshot", "ax_desktop_ax_click", "ax_desktop_ax_set", "ax_desktop_ax_read"):
+            self.assertIn(tool, axuse_gate.ALLOWED)
+
+    def test_prompt_tells_her_to_work_on_covered_windows(self):
+        self.assertIn("behind other windows", computer.SYSTEM)
+        self.assertIn("ax_desktop_activate", computer.SYSTEM)
 
 
 if __name__ == "__main__":

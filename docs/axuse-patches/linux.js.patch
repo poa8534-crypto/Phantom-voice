@@ -1,0 +1,24 @@
+--- a/src/desktop/linux.js
++++ b/src/desktop/linux.js
+@@ -571,8 +571,20 @@
+       // → WM_CLASS instance → AT-SPI app name (windows() already knows pids).
+       const target = String(pid);
+       const rows = (await this.windows()).windows.filter((w) => String(w.pid) === target);
++      // Names are compared without case, spaces or punctuation ("google-chrome" is "Google Chrome").
++      const squash = (t) => String(t ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+       const candidates = new Set(rows.map((w) => (w.application ?? "").toLowerCase()));
+-      const hit = apps.find((a) => candidates.has(a.name.toLowerCase()));
++      const squashed = new Set([...candidates].map(squash).filter(Boolean));
++      // First choice: the application that really runs under this pid (the bus knows who owns each connection).
++      let hit;
++      for (const a of apps) {
++        try {
++          const [owner] = await atspi.bus.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
++            "GetConnectionUnixProcessID", "s", [a.ref[0]]);
++          if (Number(owner?.value ?? owner) === Number(pid)) { hit = a; break; }
++        } catch {}
++      }
++      hit = hit ?? apps.find((a) => candidates.has(a.name.toLowerCase())) ?? apps.find((a) => squashed.has(squash(a.name)));
+       if (!hit) {
+         throw new AxError(Codes.REF_NOT_FOUND, `No AT-SPI application matches pid ${pid} (window class: ${[...candidates].join(", ") || "unknown"}).`,
+           { hint: `Available: ${apps.map((a) => a.name).filter(Boolean).join(", ") || "none"}.`, retry: "reobserve" });

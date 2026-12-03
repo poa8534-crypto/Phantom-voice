@@ -25,7 +25,7 @@ from typing import Callable
 HOME = Path.home()
 APP_DIRS = [Path("/usr/share/applications"), Path("/usr/local/share/applications"),
             HOME / ".local/share/applications"]  # later ones override earlier ones with the same id
-VERBS = ("open_app", "open_url", "open_folder", "close_app", "focus_app", "volume", "media", "screenshot", "lock_screen")
+VERBS = ("open_app", "open_url", "open_folder", "close_app", "focus_app", "volume", "media", "screenshot", "lock_screen", "look", "computer")
 MAX_ACTIONS = 3  # per reply from Claude
 SURE = 70        # a match at least this good is acted on; below, the closest name is offered instead
 STRICT = 85      # for softer phrasings ("start ...", "switch to ...", "close ..."): the name itself
@@ -390,6 +390,11 @@ def check(verb: str, arg: str, home: Path = HOME) -> Action | None:
     verb, arg = verb.strip().lower(), _clean(arg)
     if verb not in VERBS or len(arg) > 300 or re.search(r"[\x00-\x1f\x7f]", arg):
         return None
+    if verb == "computer":
+        return Action(verb) if not arg else None  # "ACTION: computer": hand this question to the screen controller
+    if verb == "look":
+        a = arg.lower()
+        return Action(verb, "" if a in ("", "screen", "the screen", "everything") else a) if re.fullmatch(r"[a-z0-9 +._-]{0,60}", a) else None
     if verb in ("open_app", "close_app", "focus_app"):
         a = arg.lower()
         return Action(verb, a) if 0 < len(a) <= 60 and re.fullmatch(r"[a-z0-9][a-z0-9 +._-]*", a) else None

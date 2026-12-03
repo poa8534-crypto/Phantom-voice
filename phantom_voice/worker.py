@@ -74,6 +74,76 @@ DATA = Path(os.environ.get("PHANTOM_VOICE_DIR", Path.home() / ".local/share/phan
 if "PHANTOM_VOICE_DIR" not in os.environ and not DATA.exists() and (Path.home() / ".local/share/ctfdeck/voice").exists():
     DATA = Path.home() / ".local/share/ctfdeck/voice"  # models from the earlier install are reused, not downloaded again
 STT_MODEL = os.environ.get("PHANTOM_VOICE_STT_MODEL", "small.en")
+# Threads: onnxruntime's default is one per core and the threads spin-wait, so a burst of speech synthesis starves the
+# microphone, the player and the orb ("glitches"). A few threads, not spinning, is nearly as fast and leaves the rest free.
+TTS_THREADS = int(os.environ.get("PHANTOM_VOICE_TTS_THREADS", "4"))
+STT_THREADS = int(os.environ.get("PHANTOM_VOICE_STT_THREADS", "4"))
+
+
+def ort_options(threads: int):
+    import onnxruntime as ort
+
+    opts = ort.SessionOptions()
+    opts.intra_op_num_threads = max(1, threads)
+    opts.inter_op_num_threads = 1
+    opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    opts.log_severity_level = 4
+    opts.enable_cpu_mem_arena = False  # hand memory back after each run instead of keeping a big pool
+    return opts
+
+
+def warm_up(rec, speaker) -> None:
+    """She was just woken: have both models ready by the time you finish your sentence."""
+    try:
+        if not rec.loaded:
+            rec.transcribe(np.zeros(RATE, dtype=np.float32))  # loads it AND pays the slow first run now
+        if speaker is not None and not speaker.loaded:
+            for _ in speaker.engine.synth("Ready."):  # the first run of a fresh voice is slow: pay for it now
+                pass
+    except Exception as e:  # noqa: BLE001 - the lazy getters load again when needed
+        print(f"warm-up failed: {e}", file=sys.stderr, flush=True)
+
+
+def memory_guard(listener, rec, speaker) -> None:
+    """While she only waits for the wake phrase (nobody talking), let the two big models go: about 1.8 GB back to the
+    system. Waking her loads them again in under a second, while you are still saying the sentence."""
+    if IDLE_UNLOAD_S <= 0:
+        return
+    while True:
+        time.sleep(5)
+        try:
+            idle = time.monotonic() - _ACTIVE[0]
+            if (idle > IDLE_UNLOAD_S and listener.mode == "wake" and (rec.loaded or (speaker is not None and speaker.loaded))
+                    and not (speaker is not None and speaker.busy())):
+                rec.unload()
+                if speaker is not None:
+                    speaker.unload()
+                import gc
+
+                gc.collect()
+                trim_memory()
+                print(time.strftime("%H:%M:%S") + f" idle {idle:.0f} s: speech models unloaded to free memory", file=sys.stderr, flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"memory guard: {e}", file=sys.stderr, flush=True)
+
+
+IDLE_UNLOAD_S = float(os.environ.get("PHANTOM_VOICE_IDLE_UNLOAD", "120"))  # 0 = never unload
+_ACTIVE = [time.monotonic()]
+
+
+def touch() -> None:
+    """Something is being said or heard: the speech models stay loaded."""
+    _ACTIVE[0] = time.monotonic()
+
+
+def trim_memory() -> None:
+    """After the big models are loaded the temporary copies are freed, but glibc keeps the pages: give them back."""
+    try:
+        import ctypes
+
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001 - only an optimisation
+        pass
 VOICE = os.environ.get("PHANTOM_VOICE_VOICE", "en_US-lessac-medium")  # the Piper voice, used as the fallback
 TTS_ENGINE = os.environ.get("PHANTOM_VOICE_TTS", "kokoro")  # "kokoro" or "piper"
 KOKORO_VOICE = os.environ.get("PHANTOM_VOICE_KOKORO_VOICE", "af_bella")
@@ -184,19 +254,40 @@ class Gate:
 
 
 class Recogniser:
-    def __init__(self) -> None:
-        from faster_whisper import WhisperModel
+    """Speech to text. The model (about 1 GB) is loaded when first needed and can be let go while she only waits for
+    the wake phrase (see memory_guard); loading takes under a second."""
 
-        self.model = WhisperModel(
-            STT_MODEL,
-            device="cpu",
-            compute_type="int8",
-            cpu_threads=max(2, (os.cpu_count() or 4) // 2),
-            download_root=str(DATA / "whisper"),
-            local_files_only=True,
-        )
+    def __init__(self) -> None:
+        self._model = None
+        self._lock = threading.Lock()
+        self.model  # load now: a broken model should fail at start, not at the first question
+
+    @property
+    def model(self):
+        with self._lock:
+            if self._model is None:
+                from faster_whisper import WhisperModel
+
+                self._model = WhisperModel(
+                    STT_MODEL,
+                    device="cpu",
+                    compute_type="int8",
+                    cpu_threads=max(1, STT_THREADS),
+                    download_root=str(DATA / "whisper"),
+                    local_files_only=True,
+                )
+            return self._model
+
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
+
+    def unload(self) -> None:
+        with self._lock:
+            self._model = None
 
     def transcribe(self, audio: np.ndarray) -> str:
+        touch()
         if audio.size < RATE * 0.3:
             return ""
         segments, _ = self.model.transcribe(
@@ -277,7 +368,7 @@ class KokoroEngine:
         from kokoro_onnx import Kokoro
         from kokoro_onnx.tokenizer import Tokenizer
 
-        sess = rt.InferenceSession(prosody.patch_model(model.read_bytes()), providers=["CPUExecutionProvider"])
+        sess = rt.InferenceSession(prosody.patch_model(model.read_bytes()), providers=["CPUExecutionProvider"], sess_options=ort_options(TTS_THREADS))
         names = {i.name for i in sess.get_inputs()}
         if not {"tokens", "style", "speed", "pitch_range", "pitch_curve"} <= names:
             raise ValueError(f"unexpected inputs {sorted(names)}")
@@ -389,8 +480,10 @@ class Speaker:
     HOLD = 8.0  # seconds a player waits for the next sentence of an unfinished reply before it is closed
 
     def __init__(self) -> None:
-        self.engine = load_engine()
-        self.rate = int(self.engine.rate)
+        self._engine = load_engine()
+        self._engine_lock = threading.Lock()
+        self.rate = int(self._engine.rate)
+        self.engine_name, self.engine_label = self._engine.name, self._engine.label
         self.queue: queue.Queue[tuple[int, str, float, float, str | None, str] | None] = queue.Queue()  # waiting to be made
         self.ready: queue.Queue[tuple[int, str, list]] = queue.Queue(maxsize=2)  # made, waiting to be played
         self.lock = threading.RLock()
@@ -419,6 +512,7 @@ class Speaker:
 
     def say(self, speech_id: int, text: str, speed: float = 1.0, pitch: float = 1.0, mood: str | None = None,
             style: str = "expressive") -> None:
+        touch()
         with self.lock:
             # A sentence of a reply that was already stopped must not start talking again.
             if speech_id <= self.floor:
@@ -475,6 +569,24 @@ class Speaker:
         """A reply is under way (even if it is silent just now, waiting for its next sentence)."""
         with self.lock:
             return self.latest > self.floor and (self.player is not None or not self.queue.empty() or self.making)
+
+    @property
+    def engine(self):
+        """The voice. About 800 MB, so it can be let go while she waits for the wake phrase and is rebuilt (under a second)."""
+        with self._engine_lock:
+            if self._engine is None:
+                self._engine = load_engine()
+                self.rate = int(self._engine.rate)  # a reload may have fallen back to Piper: another sample rate
+                self.engine_name, self.engine_label = self._engine.name, self._engine.label
+            return self._engine
+
+    @property
+    def loaded(self) -> bool:
+        return self._engine is not None
+
+    def unload(self) -> None:
+        with self._engine_lock:
+            self._engine = None
 
     def busy(self) -> bool:
         """Sound is being made or is coming out now. Silent gaps inside a reply are not busy."""
@@ -904,12 +1016,25 @@ class WakeWord:
         from openwakeword.model import Model
 
         self.path = Path(openwakeword.__file__).parent / "resources" / "models" / "hey_jarvis_v0.1.onnx"
+        # Your own "hey jarvis" (wake_verifier.py, trained on your recordings) may also wake her: for accents the stock
+        # model scores low. Absent or broken: only the stock model, as before.
+        try:
+            from wake_verifier import Verifier
+        except ImportError:
+            try:
+                from phantom_voice.wake_verifier import Verifier
+            except ImportError:
+                Verifier = None  # noqa: N806
+        self.verifier = Verifier.load() if Verifier is not None else None
         self.model = self._make()
         self._spare = None  # a fresh model, built ahead of time in the background (loading takes about 150 ms)
         self._spare_lock = threading.Lock()
         self._prepare()
         self.buf = np.zeros(0, dtype=np.int16)
         self.hits = 0
+        self.vhits = 0  # chunks in a row your own verifier accepted
+        self.since = 0  # chunks fed since the last reset (the verifier is not trusted while the model warms up)
+        self.verifier_warmup = 10
         self.debug = os.environ.get("PHANTOM_VOICE_WAKE_DEBUG") == "1"
         self._peak, self._sumsq, self._n, self._t = 0.0, 0.0, 0, time.monotonic()
 
@@ -935,6 +1060,7 @@ class WakeWord:
         """Drop audio waiting to be analysed. Cheap."""
         self.buf = np.zeros(0, dtype=np.int16)
         self.hits = 0
+        self.vhits = 0
 
     def reset(self) -> None:
         """Forget everything heard so far, ready for a new call.
@@ -944,6 +1070,7 @@ class WakeWord:
         its memory, and the moment listening resumes it fires on its own echo. A fresh model has no memory.
         """
         self.flush()
+        self.since = 0
         with self._spare_lock:
             fresh, self._spare = self._spare, None
         self.model = fresh if fresh is not None else self._make()  # the spare is normally ready: no stall
@@ -959,6 +1086,19 @@ class WakeWord:
         while len(self.buf) >= self.CHUNK:
             chunk, self.buf = self.buf[: self.CHUNK], self.buf[self.CHUNK :]
             score = max(self.model.predict(chunk).values())
+            self.since += 1
+            if self.verifier is not None and self.since > self.verifier_warmup and score < self.THRESHOLD:
+                # Your own "hey jarvis": the same rule its threshold was chosen with (HITS chunks in a row, no one-chunk
+                # shortcut), and not while the model's memory is still empty after a reset.
+                try:
+                    mine = self.verifier.prob(self.model)
+                except Exception:  # noqa: BLE001 - never let it stop the listening
+                    mine = 0.0
+                self.vhits = self.vhits + 1 if mine >= self.verifier.threshold else 0
+                if self.vhits >= self.HITS:
+                    found, self.vhits = float(mine), 0
+            else:
+                self.vhits = 0
             self._peak = max(self._peak, score)
             self.hits = self.hits + 1 if score >= self.THRESHOLD else 0
             if self.hits >= self.HITS or score >= self.FIRE_NOW:
@@ -1262,6 +1402,8 @@ class Listener:
                         self.mode = "talk"
                         gate = Gate()
                         self.vad.reset()
+                        touch()
+                        threading.Thread(target=warm_up, args=(self.rec, self.speaker), name="warm", daemon=True).start()
                         emit(event="wake", phrase=self.wake.phrase, score=round(score, 2))
                         print(time.strftime("%H:%M:%S") + f" wake heard (score {score:.2f})", file=sys.stderr, flush=True)
                         if self.speaker is not None and CHIME:
@@ -1323,10 +1465,14 @@ def serve() -> None:
             pass
     except Exception as e:  # noqa: BLE001
         emit(event="error", message=f"warm-up failed: {e}")
+    import gc as _gc
+    _gc.collect()
+    trim_memory()  # the temporary copies made while loading the models are freed: give the pages back
     atexit.register(restore_headsets)
+    threading.Thread(target=memory_guard, args=(listener, rec, speaker), name="memory-guard", daemon=True).start()
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, lambda *_: sys.exit(0))
-    emit(event="ready", stt=STT_MODEL, voice=f"{speaker.engine.name}:{speaker.engine.label}", wake=wake.phrase if wake else None, load_ms=int((time.monotonic() - _START) * 1000))
+    emit(event="ready", stt=STT_MODEL, voice=f"{speaker.engine_name}:{speaker.engine_label}", wake=wake.phrase if wake else None, load_ms=int((time.monotonic() - _START) * 1000))
 
     for line in sys.stdin:
         line = line.strip()

@@ -19,6 +19,7 @@ SPEED_HEAD = re.compile(rf"\A\s*{_MARK}SPEED\s*:[ \t*_`]*([0-9]*\.?[0-9]+)", re.
 # `ACTION: open_app firefox`: something to do on the desktop (desktop.py). Never spoken, wherever it is; acted on only
 # at the very start of the reply (head_actions), never inside a quote, a code block, or after a web search.
 ACTION = re.compile(rf"^{_MARK}ACTION\s*:.*$", re.M | re.I)
+SEEN = re.compile(rf"^{_MARK}SEEN\s*:(.*)$", re.M | re.I)  # which window a picture answer came from: never spoken
 ACTION_LINE = re.compile(r"[ \t*_`-]*ACTION\s*:[ \t*_`]*([A-Za-z_]+)(?:[ \t]+(.*?))?[ \t*_`]*", re.I)
 
 # Mood tags: the model opens each sentence with one, "[upbeat] That's great!". They set how the sentence is said
@@ -140,6 +141,7 @@ def speakable(text: str) -> str:
     text = SRC.sub(" ", text)
     text = SPEED.sub(" ", text)
     text = ACTION.sub(" ", text)
+    text = SEEN.sub(" ", text)
     text = FENCE.sub(" ", text)
     text = re.sub(r"`([^`\n]+)`", lambda m: m.group(1) if re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{1,20}", m.group(1)) else " ", text)
     text = INDENTED.sub(" ", text)

@@ -32,6 +32,7 @@ class NoOrb:
     def pulse(self, level): pass
     def sources(self, urls): pass
     def mood(self, sentence): pass
+    def hide(self): pass
     def quit(self): self.done = True
 
     def run(self, tick):
@@ -93,6 +94,12 @@ class Orb(NoOrb):
             self.msg["sources"] = []
         self._push()
 
+    def hide(self) -> None:
+        """At once, no lingering: for "go away" and Esc (the 2.5 s of staying up is only for a conversation that ran out)."""
+        self.wait_since = None
+        self.msg = {**self.msg, "visible": False, "caption": "", "sources": []}
+        self._push()
+
     def mood(self, mood: str) -> None:
         """The colour for a mood name ("upbeat"); anything else is taken as a sentence and judged by the word rules."""
         self.msg = {**self.msg, "mood": mood if mood in {m for m, _ in MOODS} | {"calm"} else mood_of(mood)}
@@ -136,7 +143,7 @@ class Orb(NoOrb):
                 time.sleep(0.02)
                 continue
             now = time.monotonic()
-            if now - self.last_sent > 0.04:  # about 25 times a second
+            if self.msg.get("visible") and now - self.last_sent > 0.04:  # about 25 times a second, and only while it is on screen
                 self.last_sent = now
                 self._send({"level": round(self.last_level, 3)})
                 self.last_level *= 0.8
