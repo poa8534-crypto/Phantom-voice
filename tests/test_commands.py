@@ -61,7 +61,8 @@ class MemoryCommands(unittest.TestCase):
             self.assertIn("Got it", m.add("my GPU is an RX 9070"))
             self.assertIn("already", m.add("my gpu is an rx 9070"))
             m.add("the exam is on Friday")
-            self.assertEqual(oct(p.stat().st_mode & 0o777), "0o600")
+            if sys.platform != "win32":  # Windows has no such bits: the user's own folder is what keeps it private
+                self.assertEqual(oct(p.stat().st_mode & 0o777), "0o600")
             m2 = c.Memory(p)  # a new session
             self.assertEqual(len(m2.notes), 2)
             self.assertIn("RX 9070", m2.prompt_block())
