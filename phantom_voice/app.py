@@ -12,7 +12,9 @@ from pathlib import Path
 
 import re
 
-from . import tasks
+from . import osdep, tasks
+from .screen import Action as ScreenAction, Screen, forget as forget_picture
+from . import commands
 from .brain import Brain
 from .desktop import MAX_ACTIONS, Desktop, check as check_action
 from .orb import mood_of
@@ -37,7 +39,9 @@ CLASSIC_MOOD_SPEED = {"calm": 1.0, "upbeat": 1.06, "careful": 0.95, "sorry": 0.9
 CLASSIC_MOOD_PITCH = {"calm": 1.0, "upbeat": 1.04, "careful": 0.98, "sorry": 0.97, "curious": 1.02}
 VOICES = ("expressive", "classic")
 SPEED_MIN, SPEED_MAX, SPEED_STEP = 0.7, 1.6, 0.15
-RECHECK_EVERY = 10.0   # seconds between looks for a (better) microphone while waiting for the wake phrase
+# seconds between looks for a (better) microphone while waiting for the wake phrase. Through PortAudio a look starts a
+# Python process, so it is done far less often.
+RECHECK_EVERY = 60.0 if osdep.PORTAUDIO else 10.0
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", Path.home() / ".local/state")) / "phantom-voice"
 # Phantom's own voice worker: while it runs, Phantom answers "Hey Jarvis" and this one stays quiet.
 PHANTOM_WORKER = "/ctfdeck/voice/worker.py"
@@ -173,7 +177,8 @@ class Worker:
     def __init__(self, events: "queue.Queue[dict]") -> None:
         env = os.environ.copy()
         self.proc = subprocess.Popen([sys.executable, str(HERE / "worker.py")], stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, text=True, bufsize=1, env=env)
+                                     stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+                                     bufsize=1, env=env, **osdep.quiet())
         threading.Thread(target=self._read, args=(events,), daemon=True).start()
 
     def _read(self, events) -> None:
@@ -193,6 +198,13 @@ class Worker:
 
 
 class Assistant:
+    memory = None  # commands.Memory, set in __init__
+    force_look: str | None = None  # the model asked to see the screen
+    force_computer = False  # the model asked to operate the screen (click, type, scroll ...)
+    last_question = ""
+    after: str | None = None
+    after_at = 0.0
+    looking = None
     def __init__(self, orb, brain: Brain, barge_in: bool) -> None:
         self.events: "queue.Queue[dict]" = queue.Queue()
         self.worker = Worker(self.events)
@@ -214,7 +226,17 @@ class Assistant:
         self.progress_at = time.monotonic()
         self.next_check = 0.0
         self.restarts: list[float] = []
-        self.desktop = Desktop(log=self.log)  # open apps, volume, ... (desktop.py)
+        if osdep.WINDOWS:
+            from .desktop_win import WindowsDesktop
+            self.desktop = WindowsDesktop(log=self.log)
+        else:
+            self.desktop = Desktop(log=self.log)  # open apps, volume, ... (desktop.py)
+        self.memory = self.brain.memory = commands.Memory()  # notes kept between sessions (commands.py)
+        self.after: str | None = None  # "dismiss" / "quit": done when the goodbye has been said
+        self.after_at = 0.0
+        self.force_look: str | None = None  # the model asked to see the screen ("ACTION: look chrome")
+        self.last_question = ""
+        self.screen = Screen()  # which windows are open, and a yellow frame round the one you mean (screen.py)
         self.acted: tuple[int | None, int] = (None, 0)  # (reply, how many ACTION lines it started with)
 
     # -- helpers --
@@ -225,10 +247,21 @@ class Assistant:
     def log(self, *a) -> None:
         print(time.strftime("%H:%M:%S"), *a, flush=True)
 
-    def to_wake(self) -> None:
+    def dismiss(self) -> None:
+        """Esc: stop whatever she is saying or doing and go back to waiting for the wake phrase."""
+        self.log("closed with Esc")
+        self.after = None
+        self.brain.cancel()
+        self.reply_id += 1
+        self.worker.send(cmd="stop_speaking")
+        self.to_wake(instant=True)
+
+    def to_wake(self, instant: bool = False) -> None:
         self.worker.send(cmd="rearm")
         self.finish_at = self.idle_at = None
         self.set("wait")
+        if instant:
+            self.orb.hide()  # sent to the window now: it fades in a third of a second, not 2.5 s later
 
     # -- the conversation --
     def set_speed(self, speed: float) -> None:
@@ -354,7 +387,41 @@ class Assistant:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def leave(self, question: str, kind: str) -> None:
+        """"Go away" (hide and wait for the wake phrase) or "turn yourself off" (exit): a few words, then it is done."""
+        import random
+        if kind == "dismiss":
+            # At once: no goodbye to wait for. What she was saying or doing stops, the orb goes, and she waits for the wake phrase.
+            self.log("you:", question)
+            self.log("dismissed by voice")
+            self.brain.cancel()
+            self.reply_id += 1
+            self.worker.send(cmd="stop_speaking")
+            self.to_wake(instant=True)
+            return
+        line = random.choice(commands.BYE_QUIT)
+        self.after, self.after_at = kind, time.monotonic() + 8.0  # the timer is only a fallback if speech never ends
+        self.answer_at_once(question, lambda: (line, "calm"))
+
+    def remember(self, question: str, cmd: tuple[str, str]) -> None:
+        kind, arg = cmd
+        say = (self.memory.add(arg) if kind == "remember" else self.memory.forget(arg) if kind == "forget"
+               else self.memory.clear() if kind == "forget_all" else self.memory.restore() if kind == "restore"
+               else self.memory.recall())
+        self.answer_at_once(question, lambda: (say, "upbeat" if kind == "remember" else "calm"))
+
     def ask(self, question: str) -> None:
+        forced = self.force_look is not None or self.force_computer
+        if not forced:
+            self.last_question = question
+        if not forced and (kind := commands.self_command(question)) is not None:
+            self.leave(question, kind)
+            return
+        if not forced and (mem := commands.memory_command(question, bool(self.memory and self.memory.can_restore()))) is not None:
+            self.remember(question, mem)
+            return
+        if self.memory is not None and not forced:
+            self.memory.last_forgotten = []  # any other turn closes the "bring that back" window
         new = speed_command(question, self.speed)
         if new is not None:
             # Done here, at once: no need to ask the model to talk faster.
@@ -379,6 +446,27 @@ class Assistant:
                 return "This is already my new voice!" if already else "Okay, this is my new voice!"
             self.answer_at_once(question, change)
             return
+        operate, self.force_computer = self.force_computer, False  # this turn goes to the screen controller (clicks, typing)
+        look = None  # (what to look at): the picture itself is taken in the answer thread, not here (it raises windows, waits)
+        sact = None if operate else self.screen.parse(question)
+        if self.force_look is not None:  # the model asked for a picture: take it, then answer with it
+            sact, self.force_look = ScreenAction("look", self.screen.known_or(self.force_look)), None
+        if osdep.WINDOWS and (sact is not None or operate):
+            self.force_look = None
+            self.answer_at_once(question, lambda: ("I can't see or work your screen on Windows yet.", "sorry"))
+            return
+        if sact is not None and sact.kind == "look":
+            # "What's in my terminal?", "what am I looking at?": take a picture, then answer it like any question.
+            look, sact = sact.what, None
+        if sact is not None:
+            # "Can you see my screen?", "can you see my chrome?": she looks at the window list, flashes a yellow frame
+            # round the window and asks "this one?"; "yes" / "no" are answered here while she waits.
+            def see():
+                ok, line = self.screen.do(sact)
+                return line, "upbeat" if ok else "sorry"
+            self.answer_at_once(question, see)
+            return
+        self.screen.queue = []  # anything else you say ends "is this the one?"
         if (act := self.desktop.parse(question)) is not None:
             # "Open firefox", "volume up": done here, at once, and said in a few words (honestly when it failed).
             def change():
@@ -386,7 +474,7 @@ class Assistant:
                 return line, "upbeat" if ok else "sorry"
             self.answer_at_once(question, change)
             return
-        if (intent := tasks.match(question)) is not None:
+        if not osdep.WINDOWS and (intent := tasks.match(question)) is not None:  # the tasks live on the Linux PC
             if intent == "read_report":
                 self.read_report(question)  # read the existing report aloud and keep talking about it
             else:
@@ -406,7 +494,7 @@ class Assistant:
         def run() -> None:
             splitter, raw = Sentences(), [""]
             pace_decided = [False]  # a SPEED tag counts only at the very start, before any search
-            acts_decided = [False]  # ACTION lines too: only at the very start, before any search
+            acts_decided = [look is not None or operate]  # ACTION lines too: only at the very start, before any search (none with a picture)
             def act(final: bool = False) -> None:
                 decided, found = head_actions(raw[0], final)
                 if decided or final:
@@ -438,8 +526,19 @@ class Assistant:
                     if found:
                         self.events.put({"event": "_actions", "id": rid, "actions": found})
                 self.events.put({"event": "_searching", "id": rid})
+            shot = None
             try:
-                reply = self.brain.ask(question, on_text, on_search)
+                if look is not None:
+                    path, err, of = self.screen.picture(look)
+                    if path is None:
+                        say([("sorry", err)])
+                        self.events.put({"event": "_reply_done", "id": rid, "sources": [], "reply": err})
+                        return
+                    shot = (path, of)
+                reply = (self.brain.ask(question, on_text, on_search, computer=operate) if shot is None
+                         else self.brain.ask(question, on_text, on_search, image=str(shot[0]), image_of=shot[1]))
+                if shot is not None and (m := re.search(r"^[ \t>*_`-]*SEEN\s*:(.*)$", reply, re.M | re.I)):
+                    self.screen.saw(m.group(1))  # so that "highlight the window you're seeing" frames THAT window
                 if not pace_decided[0] and (pace := finish_head_speed(raw[0])) is not None:
                     self.events.put({"event": "_speed", "id": rid, "speed": pace})
                 if not acts_decided[0]:
@@ -448,6 +547,9 @@ class Assistant:
                 self.events.put({"event": "_reply_done", "id": rid, "sources": sources(reply), "reply": reply})
             except Exception as e:  # noqa: BLE001
                 self.events.put({"event": "_reply_failed", "id": rid, "message": str(e)})
+            finally:
+                if shot is not None:
+                    forget_picture(shot[0])  # the picture is deleted as soon as the answer is done
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -522,6 +624,17 @@ class Assistant:
                 self.orb.mood(mood)
                 self.speak(ev["id"], ev["text"], mood)
         elif kind == "_reply_done":
+            want = getattr(self, "looking", None)
+            if want and want[0] == ev["id"] == self.reply_id:
+                self.looking = None
+                if want[1] is None:
+                    self.log("handing the question to the screen controller")
+                    self.force_computer = True
+                else:
+                    self.log("she asked to look at the screen:", want[1] or "screen")
+                    self.force_look = want[1] or "screen"
+                self.ask(self.last_question)
+                return
             if ev["id"] == self.reply_id:
                 self.reply_done = True
                 acted = self.acted[1] if self.acted[0] == ev["id"] else 0
@@ -550,6 +663,7 @@ class Assistant:
             if self.phantom_running():
                 self.paused = True
                 self.log("Phantom's voice is on: staying quiet until it stops")
+                self.worker.send(cmd="disarm")  # the microphone is not hers now: close it, and the guard frees the models
                 self.set("wait")
             else:
                 self.to_wake()
@@ -583,8 +697,16 @@ class Assistant:
                 self.log("action dropped (more than", MAX_ACTIONS, "in one reply):", verb, arg)
                 continue
             a = check_action(verb, arg)
+            if a is not None and osdep.WINDOWS and a.verb in ("computer", "look"):
+                a = None
             if a is None:
                 self.log("action refused (not allowed):", verb, arg)
+                continue
+            if a.verb == "computer":
+                self.looking = (rid, None)  # done when this reply ends: the same question goes to the screen controller
+                continue
+            if a.verb == "look":
+                self.looking = (rid, a.arg)  # done when this reply ends: a picture, then the question again
                 continue
             ok, line = self.desktop.do(a)
             if not ok:
@@ -592,8 +714,20 @@ class Assistant:
                 self.log("saying:", line)
                 self.speak(rid, line, "sorry" if self.voice != "classic" else None)
 
+    def finish_leaving(self) -> bool:
+        kind, self.after = self.after, None
+        if kind == "quit":
+            self.log("turned off by voice")
+            self.orb.quit()
+        elif kind == "dismiss":
+            self.log("dismissed by voice")
+            self.to_wake(instant=True)
+        return kind is not None
+
     def after_reply(self) -> None:
         self.worker.send(cmd="discard")
+        if self.finish_leaving():
+            return
         self.heard_speech, self.finish_at = False, None
         self.idle_at = time.monotonic() + IDLE_AFTER
         self.set("listen")
@@ -601,6 +735,8 @@ class Assistant:
     @staticmethod
     def phantom_running() -> bool:
         """A Python process running Phantom's voice worker (not, say, an editor with the file open)."""
+        if osdep.WINDOWS:
+            return False  # Phantom itself does not run on Windows
         for proc in Path("/proc").iterdir():
             if not proc.name.isdigit():
                 continue
@@ -629,6 +765,10 @@ class Assistant:
             elif not busy and now >= getattr(self, "next_recheck", 0.0):
                 self.next_recheck = now + RECHECK_EVERY
                 self.worker.send(cmd="recheck")
+        if self.after and now >= self.after_at:
+            self.finish_leaving()
+        if self.state != "wait" and self.orb.take_esc():
+            self.dismiss()
         while True:
             try:
                 self.handle(self.events.get_nowait())
@@ -658,6 +798,8 @@ class Assistant:
 
 def single_instance() -> bool:
     """Only one copy listens: started with the computer and again from the menu must not answer twice."""
+    if osdep.WINDOWS:
+        return osdep.hold_port()
     import fcntl
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     global _LOCK
@@ -679,6 +821,7 @@ def log_to_file_if_unattended() -> None:
     global _logging
     _logging = True
     os.umask(0o077)
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
     STATE_DIR.chmod(0o700)
     rotate_log(force_open=True)
 
@@ -690,7 +833,11 @@ def rotate_log(force_open: bool = False) -> None:
     if not (big or force_open):
         return
     if big:
-        LOG.replace(LOG.with_suffix(".log.1"))
+        try:
+            LOG.replace(LOG.with_suffix(".log.1"))
+        except OSError:  # Windows will not rename a file another program of ours still has open
+            if not force_open:
+                return
     f = open(LOG, "a", buffering=1)
     LOG.chmod(0o600)
     os.dup2(f.fileno(), 1)  # the worker and the orb write here too: they share this file

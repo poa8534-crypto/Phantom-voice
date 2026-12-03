@@ -1,0 +1,20 @@
+--- a/src/desktop/x11.js
++++ b/src/desktop/x11.js
+@@ -527,12 +527,15 @@
+     buf.writeUInt32LE(0, 16); // long-offset
+     buf.writeUInt32LE(longLength, 20);
+     const rep = await this.send(buf, true);
++    // valueLen counts format-sized units (1, 2 or 4 bytes each), not bytes: a 32-bit list of six windows is 24 bytes.
++    const units = rep.readUInt32LE(16);
++    const bytes = units * (rep[1] / 8);
+     return {
+       format: rep[1],
+       typeAtom: rep.readUInt32LE(8),
+       bytesAfter: rep.readUInt32LE(12),
+-      valueLen: rep.readUInt32LE(16),
+-      value: rep.subarray(32, 32 + rep.readUInt32LE(16)),
++      valueLen: units,
++      value: rep.subarray(32, 32 + bytes),
+     };
+   }
+ 

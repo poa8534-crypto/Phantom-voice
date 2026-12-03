@@ -45,3 +45,13 @@
 Not run at any point: `setup`, `bridge install`, `install-browser`, `doctor`, `posture`, the repo's test suite.
 The only live run was a smoke test calling `ax_desktop_screen_info` and `ax_desktop_windows` through the gate. Both
 returned results: 2560x1440, and a window list with only the panel showing.
+
+## Local fixes (3 Dec 2026)
+Two small bugs in the audited copy broke structure-first (accessibility) control. Both are fixed in `~/.local/opt/axuse`
+and kept as patches in `docs/axuse-patches/` (apply with `patch -p1` inside `~/.local/opt/axuse` after any re-install):
+5. **Bug: `ax_desktop_windows` listed only the first window and no process ids.** `x11.js` `getProperty` cut the value to
+   `valueLen` bytes, but `valueLen` counts 1, 2 or 4-byte units, so a 32-bit list lost three quarters of itself.
+   Without pids, `ax_desktop_ax_snapshot` by pid could not work either.
+6. **Bug: pid to AT-SPI application matching only compared the window class.** "google-chrome" never matched
+   "Google Chrome". It now asks the bus which application owns the pid first, then compares names ignoring case and punctuation.
+No new capability and no new network or process use: the patches only fix lengths and matching.

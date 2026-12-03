@@ -3,8 +3,11 @@ import json
 import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+
+from . import osdep
 
 HERE = Path(__file__).parent
 HIDE_AFTER = 2.5  # seconds back at "waiting" before the orb sinks away
@@ -27,9 +30,11 @@ class NoOrb:
     done = False
 
     def show(self, state, caption=""): pass
+    def take_esc(self): return False
     def pulse(self, level): pass
     def sources(self, urls): pass
     def mood(self, sentence): pass
+    def hide(self): pass
     def quit(self): self.done = True
 
     def run(self, tick):
@@ -40,13 +45,35 @@ class NoOrb:
 
 class Orb(NoOrb):
     def __init__(self) -> None:
-        self.proc = subprocess.Popen(["/usr/bin/python3", str(HERE / "orb_window.py")], stdin=subprocess.PIPE, text=True, bufsize=1)
+        self.esc = False  # Esc was pressed while the orb was showing
+        self.proc = self._start()
         self.msg = {"state": "listening", "visible": False, "mood": "calm"}
         self.wait_since: float | None = None
         self.last_level = 0.0
         self.last_sent = 0.0
         self.dead = False
         self.restarted: list[float] = []
+
+    def _start(self):
+        # Linux: the system's Python, which has GTK. Windows: our own, which has Qt.
+        host = [sys.executable, str(HERE / "orb_window_win.py")] if osdep.WINDOWS else ["/usr/bin/python3", str(HERE / "orb_window.py")]
+        proc = subprocess.Popen(host, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1, **osdep.quiet())
+
+        def read() -> None:
+            for line in proc.stdout:
+                try:
+                    if json.loads(line).get("event") == "esc":
+                        self.esc = True
+                except ValueError:
+                    pass
+
+        threading.Thread(target=read, daemon=True).start()
+        return proc
+
+    def take_esc(self) -> bool:
+        """True once per press of Esc."""
+        pressed, self.esc = self.esc, False
+        return pressed
 
     def _send(self, obj) -> None:
         try:
@@ -69,6 +96,12 @@ class Orb(NoOrb):
             self.msg["mood"] = "calm" if state == "listen" else self.msg.get("mood", "calm")
         if state == "think":
             self.msg["sources"] = []
+        self._push()
+
+    def hide(self) -> None:
+        """At once, no lingering: for "go away" and Esc (the 2.5 s of staying up is only for a conversation that ran out)."""
+        self.wait_since = None
+        self.msg = {**self.msg, "visible": False, "caption": "", "sources": []}
         self._push()
 
     def mood(self, mood: str) -> None:
@@ -98,7 +131,7 @@ class Orb(NoOrb):
             return
         self.restarted.append(now)
         print(time.strftime("%H:%M:%S"), "the orb window stopped; starting it again", flush=True)
-        self.proc = subprocess.Popen(["/usr/bin/python3", str(HERE / "orb_window.py")], stdin=subprocess.PIPE, text=True, bufsize=1)
+        self.proc = self._start()
         self.dead = False
         self._push()
 
@@ -114,7 +147,7 @@ class Orb(NoOrb):
                 time.sleep(0.02)
                 continue
             now = time.monotonic()
-            if now - self.last_sent > 0.04:  # about 25 times a second
+            if self.msg.get("visible") and now - self.last_sent > 0.04:  # about 25 times a second, and only while it is on screen
                 self.last_sent = now
                 self._send({"level": round(self.last_level, 3)})
                 self.last_level *= 0.8

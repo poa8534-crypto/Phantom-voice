@@ -1,0 +1,21 @@
+# Windows, Python 3.12 to 3.14. The versions Phantom Voice runs with on Linux, plus sound and the orb window.
+# openwakeword stays at 0.4.0: it carries the "hey jarvis" model inside the package.
+faster-whisper==1.2.1
+ctranslate2==4.9.1
+tokenizers==0.23.3
+av==19.0.2
+huggingface_hub==2.5.0
+piper-tts==1.8.0
+kokoro-onnx==0.4.7
+espeakng-loader==0.2.4
+phonemizer-fork==3.3.1
+openwakeword==0.4.0
+onnxruntime==1.32.0
+numpy==2.5.5
+scipy==1.18.1
+scikit-learn==1.9.1
+tqdm==4.70.1
+sounddevice==0.5.6
+PySide6-Essentials==6.12.1
+PySide6-Addons==6.12.1
+PySide6-WebEngine==6.12.1.140

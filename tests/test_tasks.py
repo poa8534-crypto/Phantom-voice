@@ -158,6 +158,7 @@ class Dispatch(unittest.TestCase):
         app.speed = 1.0
         app.voice = "expressive"
         app.desktop = types.SimpleNamespace(parse=lambda q: None)
+        app.screen = types.SimpleNamespace(parse=lambda q: None, queue=[])
         app.calls = []
         app.run_task = lambda q, intent: app.calls.append(("run_task", q, intent))
         app.read_report = lambda q: app.calls.append(("read_report", q))
@@ -192,6 +193,142 @@ class Dispatch(unittest.TestCase):
         except Exception:
             pass  # the brain thread setup may need more, but run_task must not have been called
         self.assertEqual(app.calls, [])
+
+
+class ScreenDispatch(unittest.TestCase):
+    """A spoken "what's in my terminal" takes a picture and hands it to the brain; "can you see my chrome" never does."""
+
+    def _app(self, picture_ok=True):
+        import queue as _q
+        import threading
+        from pathlib import Path
+        import types
+        from phantom_voice import screen as scr
+        from phantom_voice.app import Assistant
+        app = Assistant.__new__(Assistant)
+        app.speed, app.voice = 1.0, "expressive"
+        app.desktop = types.SimpleNamespace(parse=lambda q: None)
+        wins = [scr.Win("3", "zsh", "qterminal.qterminal", 5, 5, 500, 300)]
+        app.screen = scr.Screen(windows=lambda: wins, flash=lambda w: None)
+        made = []
+
+        def fake_picture(what, raise_window=None):
+            if not picture_ok:
+                return None, "Sorry, the screen picture didn't work.", ""
+            d = Path(__import__("tempfile").mkdtemp(prefix="phantom-voice-shot-")); (d / "screen.png").write_bytes(b"x")
+            made.append(d / "screen.png"); return d / "screen.png", "", "the terminal"
+        app.screen.picture = fake_picture
+        got, done = {}, threading.Event()
+
+        def ask(q, on_text, on_search=lambda: None, image=None, image_of=""):
+            got.update(q=q, image=image, image_of=image_of, existed=bool(image and Path(image).exists())); done.set(); return "ok"
+        app.brain = types.SimpleNamespace(cancel=lambda: None, ask=ask)
+        app.worker = types.SimpleNamespace(send=lambda **k: None)
+        app.events, app.reply_id, app.log = _q.Queue(), 0, lambda *a: None
+        app.set = lambda *a, **k: None
+        app.said = []
+        app.answer_at_once = lambda q, change: app.said.append(change())
+        return app, got, done, made, Assistant
+
+    def test_look_sends_the_picture_then_deletes_it(self):
+        app, got, done, made, A = self._app()
+        A.ask(app, "what's in my terminal")
+        self.assertTrue(done.wait(3))
+        self.assertTrue(got["existed"])
+        self.assertEqual((got["q"], got["image_of"]), ("what's in my terminal", "the terminal"))
+        for _ in range(50):
+            if not made[0].exists():
+                break
+            __import__("time").sleep(0.05)
+        self.assertFalse(made[0].exists())
+
+    def test_failed_picture_is_said_not_sent(self):
+        app, got, done, made, A = self._app(picture_ok=False)
+        A.ask(app, "what's in my terminal")
+        for _ in range(60):
+            if app.events.qsize() >= 2:
+                break
+            __import__("time").sleep(0.05)
+        evs = [app.events.get_nowait() for _ in range(app.events.qsize())]
+        self.assertIn("Sorry, the screen picture didn't work.", [e.get("text") for e in evs])
+        self.assertIn("_reply_done", [e["event"] for e in evs])
+        self.assertFalse(done.is_set())  # never reached the model
+
+    def test_can_you_see_does_not_take_a_picture(self):
+        app, got, done, made, A = self._app()
+        A.ask(app, "can you see my terminal")
+        self.assertEqual(made, [])
+        self.assertFalse(done.is_set())
+        self.assertEqual(len(app.said), 1)
+
+
+class SelfCommands(unittest.TestCase):
+    """"Go away" hides her, "turn yourself off" exits, "ACTION: look" takes a picture and asks again."""
+
+    def _app(self):
+        import types
+        from phantom_voice.app import Assistant
+        app = Assistant.__new__(Assistant)
+        app.speed, app.voice = 1.0, "expressive"
+        app.said, app.woke, app.quit = [], [], []
+        app.answer_at_once = lambda q, change: app.said.append(change())
+        app.to_wake = lambda instant=False: app.woke.append(instant)
+        app.orb = types.SimpleNamespace(quit=lambda: app.quit.append(1))
+        app.worker = types.SimpleNamespace(send=lambda **k: None)
+        app.log = lambda *a: None
+        app.memory = __import__("phantom_voice.commands", fromlist=["x"]).Memory(Path(__import__("tempfile").mkdtemp()) / "m.json")
+        return app, Assistant
+
+    def test_go_away_hides_at_once_without_a_goodbye(self):
+        import types
+        app, A = self._app()
+        app.brain = types.SimpleNamespace(cancel=lambda: None)
+        app.reply_id = 0
+        A.ask(app, "go away")
+        self.assertEqual((app.woke, app.said, app.after, app.reply_id), ([True], [], None, 1))  # hidden at once
+
+    def test_turn_yourself_off_exits_after_the_goodbye(self):
+        app, A = self._app()
+        A.ask(app, "turn yourself off")
+        A.after_reply(app)
+        self.assertEqual((app.quit, app.woke), ([1], []))
+
+    def test_fallback_timer_if_the_goodbye_never_ends(self):
+        app, A = self._app()
+        app.after, app.after_at = "dismiss", 0.0
+        self.assertTrue(A.finish_leaving(app))
+        self.assertEqual(app.woke, [True])
+
+    def test_remember_and_recall_by_voice(self):
+        app, A = self._app()
+        A.ask(app, "remember that my GPU is an RX 9070")
+        A.ask(app, "what do you remember")
+        self.assertIn("RX 9070", app.said[1][0])
+
+    def test_model_asked_to_operate_the_screen_hands_over_to_the_controller(self):
+        app, A = self._app()
+        asked = []
+        app.ask = lambda q: asked.append((q, app.force_computer))
+        app.last_question, app.reply_id = "do 2 plus 2 on the calculator", 4
+        app.looking = None
+        A.run_actions(app, 4, [("computer", "")])
+        self.assertEqual(app.looking, (4, None))
+        A.handle(app, {"event": "_reply_done", "id": 4, "reply": "ACTION: computer"})
+        self.assertEqual(asked, [("do 2 plus 2 on the calculator", True)])
+
+    def test_computer_verb_is_allowed_only_without_arguments(self):
+        from phantom_voice.desktop import check
+        self.assertEqual(check("computer", "").verb, "computer")
+        self.assertIsNone(check("computer", "rm -rf /"))
+
+    def test_model_asked_to_look_takes_a_picture_and_asks_again(self):
+        app, A = self._app()
+        asked = []
+        app.ask = lambda q: asked.append((q, app.force_look))
+        app.last_question, app.reply_id, app.looking = "what is my gpu temperature", 7, (7, "")
+        A.handle(app, {"event": "_reply_done", "id": 7, "reply": "ACTION: look screen"})
+        self.assertEqual(asked, [("what is my gpu temperature", "screen")])
+        self.assertIsNone(app.looking)
 
 
 if __name__ == "__main__":

@@ -90,8 +90,22 @@ class Policy:
         self.captcha = False  # a captcha has been seen on the page in this task
         self.refs: dict[str, str] = {}  # ref -> the text it was shown with (its role, name, value)
         self.active_window = active_window or active_window_class
+        self.window_of_pid = window_of_pid
+        self.scope = ""  # which window the next snapshot belongs to: every window's refs start at "ax0"
 
     # -- what was on screen --
+    @staticmethod
+    def scope_of(args: dict) -> str:
+        """Which window a desktop accessibility call is about. Refs are only unique inside one window."""
+        for key in ("name", "pid"):  # axuse resolves a name before a pid
+            if args.get(key) not in (None, ""):
+                return f"{key}:{args[key]}"
+        return "front"
+
+    def key(self, ref, scope: str | None = None) -> str:
+        scope = self.scope if scope is None else scope
+        return f"{scope}|{ref}" if scope and str(ref).startswith("ax") else str(ref)
+
     def learn(self, text: str) -> None:
         """Remember what each ref was shown as, from an observation (text lines) or an AT-SPI snapshot (JSON)."""
         if CAPTCHA.search(text):
@@ -107,7 +121,7 @@ class Policy:
         def walk(v):
             if isinstance(v, dict):
                 if isinstance(v.get("ref"), str):
-                    self.refs[v["ref"]] = " ".join(str(v.get(k, "")) for k in ("role", "name", "title", "value", "text"))[:300]
+                    self.refs[self.key(v["ref"])] = " ".join(str(v.get(k, "")) for k in ("role", "name", "title", "value", "text"))[:300]
                 for x in v.values():
                     walk(x)
             elif isinstance(v, list):
@@ -115,8 +129,19 @@ class Policy:
                     walk(x)
         walk(data)
 
-    def shown(self, ref) -> str:
-        return self.refs.get(str(ref), "") if ref is not None else ""
+    def shown(self, ref, args: dict | None = None) -> str:
+        """What a ref was shown as. Desktop refs are looked up in the window the call names."""
+        if ref is None:
+            return ""
+        scope = self.scope_of(args) if args is not None and str(ref).startswith("ax") else None
+        exact = self.refs.get(self.key(ref, scope))
+        if exact:
+            return exact
+        # Not seen under this spelling of the window: judge by every window that showed this ref (over-cautious is fine).
+        return " ".join(v for k, v in self.refs.items() if k == str(ref) or k.endswith("|" + str(ref)))
+
+    def known(self, ref) -> bool:
+        return any(k == str(ref) or k.endswith("|" + str(ref)) for k in self.refs)
 
     # -- the check --
     def check(self, name: str, args: dict) -> tuple[str | None, dict]:
@@ -142,11 +167,28 @@ class Policy:
         if typed and SECRET.search(typed):
             return ("That text looks like a key, token or other secret: Phantom never types those. Tell the owner "
                     "to do it themselves."), args
+        self.scope = self.scope_of(args) if name == "ax_desktop_ax_snapshot" else ""  # only a snapshot's reply teaches refs
+        if name in ("ax_desktop_ax_click", "ax_desktop_ax_set"):
+            if args.get("pid") not in (None, "") and not isinstance(args["pid"], (int, str)) or isinstance(args.get("pid"), bool):
+                return "That process id is not valid.", args
+            if not self.known(args.get("ref")):
+                return "That element was not in a snapshot. Take ax_desktop_ax_snapshot of the window first.", args
         if name in ("ax_desktop_type", "ax_desktop_press", "ax_desktop_ax_set"):
-            target = args.get("name") if name == "ax_desktop_ax_set" and args.get("name") else self.active_window()
+            if name == "ax_desktop_ax_set":
+                # It acts on the window named by pid or name, in the background: check THAT window, not the front one.
+                if args.get("name"):
+                    target = str(args["name"])
+                elif args.get("pid") not in (None, ""):
+                    target = self.window_of_pid(args["pid"])
+                    if not target:
+                        return "Could not tell which window that process owns, so no typing there.", args
+                else:
+                    target = self.active_window()
+            else:
+                target = self.active_window()
             if target is None:
                 return "Could not tell which window has the focus, so no typing or keys right now.", args
-            if TERMINALS.search(target) or (name == "ax_desktop_ax_set" and "terminal" in self.shown(args.get("ref")).lower()):
+            if TERMINALS.search(target) or (name == "ax_desktop_ax_set" and "terminal" in self.shown(args.get("ref"), args).lower()):
                 return ("A terminal or command box has the focus: Phantom never types or presses keys there (that "
                         "would run commands). Tell the owner instead."), args
         if not self.approved and (why := self.needs_yes(name, args)):
@@ -173,12 +215,12 @@ class Policy:
             return t.get("ref") if isinstance(t, dict) else None
         if name == "ax_click" and CAPTCHA.search(self.shown(target_ref())):
             return "Touching a captcha (Phantom does not solve captchas; the owner does)"
-        if name == "ax_desktop_ax_click" and CAPTCHA.search(self.shown(args.get("ref"))):
+        if name == "ax_desktop_ax_click" and CAPTCHA.search(self.shown(args.get("ref"), args)):
             return "Touching a captcha (Phantom does not solve captchas; the owner does)"
         if name == "ax_click" and COMMIT.search(self.shown(target_ref())):
             return f"Clicking {self.shown(target_ref())!r}"
-        if name == "ax_desktop_ax_click" and COMMIT.search(self.shown(args.get("ref"))):
-            return f"Clicking {self.shown(args.get('ref'))!r}"
+        if name == "ax_desktop_ax_click" and COMMIT.search(self.shown(args.get("ref"), args)):
+            return f"Clicking {self.shown(args.get('ref'), args)!r}"
         if name == "ax_fill":
             if args.get("submit"):
                 return "Submitting a form"
@@ -192,7 +234,7 @@ class Policy:
                 return "Entering a password or code"
             if args.get("submit") and COMMIT.search(self.shown(target_ref())):
                 return "Submitting that"
-        if name == "ax_desktop_ax_set" and PASSWORD.search(self.shown(args.get("ref"))):
+        if name == "ax_desktop_ax_set" and PASSWORD.search(self.shown(args.get("ref"), args)):
             return "Entering a password or code"
         if name == "ax_dialog" and args.get("answer") == "accept":
             return "Accepting that dialog"
@@ -209,6 +251,22 @@ def active_window_class() -> str | None:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return " ".join(out.stdout.split()) if out.returncode == 0 else None
+
+
+def window_of_pid(pid) -> str | None:
+    """Class and title of the window a process owns (e.g. 'qterminal QTerminal - ~'), even when it is covered."""
+    if not shutil.which("xdotool"):
+        return None
+    try:
+        ids = subprocess.run(["xdotool", "search", "--pid", str(int(pid))], capture_output=True, text=True, timeout=3).stdout.split()
+        parts = []
+        for wid in ids[:6]:
+            for what in ("getwindowclassname", "getwindowname"):
+                out = subprocess.run(["xdotool", what, wid], capture_output=True, text=True, timeout=3)
+                parts.append(out.stdout.strip())
+        return " ".join(p for p in parts if p) or None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
 
 
 # -- the browser she drives: her own Chrome and profile, kept open between tasks --
