@@ -34,7 +34,7 @@ without searching the web first) with up to three lines, one per action, exactly
   ACTION: open_folder <folder inside the home folder, like ~/Downloads>
   ACTION: close_app <app name>        ACTION: focus_app <app name>
   ACTION: volume <up | down | mute | unmute | 0-100>
-  ACTION: media <play | pause | toggle | next | previous>
+  ACTION: media <play | pause | toggle | next | previous | seek:10 (forward 10 seconds) | seek:-10 (back 10 seconds)>
   ACTION: screenshot                  ACTION: lock_screen
 then say in a few words what you are doing ("Opening a code editor for you!"). ACTION lines are never spoken; any
 not at the very start are ignored. Never say you cannot open apps or control the computer: these actions you can

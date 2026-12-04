@@ -168,6 +168,8 @@ class WindowsDesktop(Desktop):
         return True, {"up": "Turning it up!", "down": "Turning it down.", "mute": "Muted.", "unmute": "Sound's back on!"}[act.arg]
 
     def media(self, act: Action) -> tuple[bool, str]:
+        if act.arg.startswith("seek:"):  # no media key skips by seconds, and play/pause must not stand in for it
+            return self._not_yet("skip forward or back by seconds")
         # One key plays and pauses, and nothing says which it did, so neither is claimed.
         key = {"next": MEDIA_NEXT, "previous": MEDIA_PREVIOUS}.get(act.arg, MEDIA_PLAY_PAUSE)
         self.keys([key])

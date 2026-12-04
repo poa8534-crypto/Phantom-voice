@@ -183,6 +183,19 @@ class Doing(unittest.TestCase):
         f = Fake(tools=TOOLS | {"playerctl"}); f.desktop().do(D.Action("media", "toggle"))
         self.assertEqual(f.ran, [["playerctl", "play-pause"]])
 
+    def test_seek(self):
+        idx = D.AppIndex([])
+        for said, arg in [("forward it", "seek:10"), ("fast forward 10 seconds", "seek:10"), ("go back 10 seconds", "seek:-10"),
+                          ("skip forward by thirty seconds", "seek:30"), ("rewind", "seek:-10"), ("skip", "next")]:
+            self.assertEqual(D.parse(D.normalize(said), idx).arg, arg, said)
+        self.assertIsNone(D.check("media", "seek:9999")); self.assertIsNone(D.check("media", "seek:1; reboot"))
+        f = Fake(answers={("gdbus", "call", "--session", "--dest", "org.freedesktop.DBus"):
+                          "(['org.mpris.MediaPlayer2.chromium.instance42'],)"})
+        ok, _ = f.desktop().do(D.Action("media", "seek:-10"))
+        self.assertTrue(ok); self.assertEqual(f.ran[-1][-2:], ["org.mpris.MediaPlayer2.Player.Seek", "-10000000"])
+        f = Fake(tools=TOOLS | {"playerctl"}); f.desktop().do(D.Action("media", "seek:10"))
+        self.assertEqual(f.ran, [["playerctl", "position", "10+"]])
+
     def test_screenshot_and_lock(self):
         home = Path(tempfile.mkdtemp()); (home / "Pictures").mkdir()
         f = Fake(); d = f.desktop(home)

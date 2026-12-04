@@ -37,7 +37,7 @@ _DISMISS = [
     r"clear off", r"back off", r"step back", r"stand down", r"stand by", r"vanish", r"disappear", r"hide", r"hide yourself",
     r"hide now", r"close yourself", r"close", r"close up", r"minimi[sz]e", r"minimi[sz]e yourself", r"sleep", r"sleep mode",
     r"stop", r"stop it", r"stop talking", r"stop listening", r"stop that", r"enough", r"that is enough", r"that s enough",
-    r"enough now", r"that will do", r"that ll do", r"that d do", r"that s all", r"that is all", r"that will be all", r"that ll be all",
+    r"enough now", r"that will do", r"that would do", r"that would be all", r"that would be it", r"that ll do", r"that d do", r"that s all", r"that is all", r"that will be all", r"that ll be all",
     r"that s all for now", r"that s it for now", r"that is it for now", r"that s all i need", r"that s all i needed", r"i m done", r"i am done",
     r"we re done", r"we are done", r"i m good", r"i am good", r"i m all set", r"all set", r"all done", r"nothing else", r"nothing more",
     r"never mind", r"nevermind", r"forget it", r"forget that", r"drop it", r"cancel", r"cancel that", r"skip it", r"leave it",
@@ -79,6 +79,8 @@ def self_command(text: str) -> str | None:
         t = re.sub(r"\s+", " ", norm(text, tail).replace("'", " ")).strip()
         if t and len(t.split()) <= 12 and not NOT_SELF.search(t):
             forms.append(t)
+            if t.endswith("s") and not t.endswith("ss"):
+                forms.append(t[:-1])  # the speech model sometimes adds an s: "leave me alones", "that will be alls"
             u = t  # the same with the request wrapper and ending taken off
             for _ in range(3):
                 u = REQUEST.sub("", u).strip()

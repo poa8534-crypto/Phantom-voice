@@ -201,6 +201,13 @@ class Actions(unittest.TestCase):
             self.assertFalse(ok, words)
             self.assertIn("on Windows yet", line)
 
+    def test_seeking_presses_nothing(self):
+        for words in ("forward it", "go back 10 seconds"):
+            ok, line = self.say(words)
+            self.assertFalse(ok, words)
+            self.assertIn("on Windows yet", line)
+        self.assertEqual(self.keys, [], "play/pause must not stand in for a seek")
+
 
 if __name__ == "__main__":
     unittest.main()

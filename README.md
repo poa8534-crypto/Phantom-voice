@@ -21,7 +21,7 @@ A desktop voice assistant whose ears and mouth run on your own computer, with Cl
 
 ## Contents
 
-[What it does](#what-it-does) · [Architecture](#architecture) · [A turn, step by step](#a-turn-step-by-step) ·
+[What it does](#what-it-does) · [Inside the app](#inside-the-app) · [Architecture](#architecture) · [A turn, step by step](#a-turn-step-by-step) ·
 [Models](#models) · [Backend](#backend) · [Benchmarks](#benchmarks) · [Install](#install) · [Using it](#use) ·
 [Safety and privacy](#safety-and-privacy) · [Development](#development)
 
@@ -35,6 +35,8 @@ A desktop voice assistant whose ears and mouth run on your own computer, with Cl
 | Remembers notes you ask it to keep; speed and voice changes | ✅ | ✅ |
 | Open apps, web pages and folders; volume, music keys, lock | ✅ | ✅ |
 | Close or switch apps, screenshots, exact volume | ✅ | no |
+| Skip forward or back by seconds | ✅ | no |
+| Other apps turn down while it talks | ✅ (PipeWire) | no |
 | Look at the screen and answer about it | ✅ (X11) | no |
 | Click, type and browse for you, behind an approval gate | ✅ (X11) | no |
 | Named tasks (benchmark, report, solver) | ✅ | no |
@@ -43,6 +45,13 @@ A desktop voice assistant whose ears and mouth run on your own computer, with Cl
 Windows support is checked on GitHub's Windows test machine only. A real microphone and speakers, the Esc key and the
 real `claude.exe` have not been tried on Windows yet. See
 [WINDOWS.md](WINDOWS.md).
+
+## Inside the app
+
+![The orb window while listening, thinking and speaking](docs/orb-states.png)
+
+*The real orb window, rendered on a hidden screen with sample text: listening, thinking, then speaking with its source
+underneath. On your desktop the background is see-through and clicks pass through it.*
 
 ## Architecture
 
@@ -196,7 +205,7 @@ The app and the voice worker speak one JSON object per line: `arm`, `start`, `sp
 Said as the whole sentence, these are done at once, without asking Claude: "open firefox", "launch burp suite",
 "open a terminal", "open the file manager", "open my downloads folder", "open youtube.com", "close firefox",
 "switch to the terminal", "volume up", "volume down", "mute", "volume 50 percent", "pause", "play", "next track",
-"previous track", "take a screenshot", "lock the screen". Apps are found by name in the menu (on Linux the `.desktop`
+"previous track", "forward it", "go back 10 seconds", "take a screenshot", "lock the screen". Apps are found by name in the menu (on Linux the `.desktop`
 files, by name, generic name and keywords: "burp" is Burp Suite, "browser", "terminal" and "file manager" are your
 default ones; on Windows the Start menu). An app that is not installed is said so, with the closest name. A question
 that only mentions an app ("how do I open a port in firefox?") goes to Claude; the cases are in
@@ -211,6 +220,16 @@ is no way to run a command, delete files, kill a program, or shut down. Each act
 Linux uses `gtk-launch`, `exo-open`/`xdg-open`, `wpctl`, `xfce4-screenshooter` and `xflock4`. Optional: `wmctrl`
 (closes windows cleanly; without it `xdotool` is used) and `playerctl` (without it, players are reached over D-Bus):
 `sudo apt install wmctrl playerctl`.
+
+## Hearing it over your music
+
+When something else is playing (music, a video, the far end of a call), it is not paused. Each other app's stream is
+turned down for the length of the reply, more on the right than the left, and the voice is played in the right ear, so
+your ear can separate the two. On a mono link they are only turned down. Only per-stream volume changes, never the
+system volume, and the original values are written to a file first so that a crash cannot leave your music quiet.
+`PHANTOM_VOICE_FOCUS=0` turns this off. See `phantom_voice/focus.py`.
+
+Seeking ("go back 10 seconds") goes through `playerctl`, or through MPRIS over D-Bus without it.
 
 ## Seeing the screen
 
@@ -367,6 +386,7 @@ Details and limits: [WINDOWS.md](WINDOWS.md).
 | `PHANTOM_VOICE_IDLE_UNLOAD` | `120` | Seconds before the big models unload; `0` never |
 | `PHANTOM_VOICE_CHIME` / `_CHIME_SOUND` | `1` / `marimba` | The "I am listening" tone |
 | `PHANTOM_VOICE_STUCK_AFTER` | `60` | Seconds without progress before giving up |
+| `PHANTOM_VOICE_FOCUS` | `1` | `0` stops other apps being turned down while it talks |
 | `PHANTOM_VOICE_COMPUTER` | `1` | `0` turns computer use off |
 | `PHANTOM_VOICE_COMPUTER_CALLS` / `_SECONDS` | `25` / `120` | Limits per computer-use task |
 
@@ -400,6 +420,7 @@ python tests/test_expressive.py      # mood tags never spoken, voice blends, pit
 python tests/test_brain.py           # the reply stream from Claude Code
 python tests/test_desktop.py         # desktop commands, the app index, ACTION lines (nothing is launched)
 python tests/test_commands.py        # "go away" and the memory notes
+python tests/test_focus.py           # other apps turned down, and put back
 python tests/test_screen.py          # which window is meant, and the pictures
 python tests/test_tasks.py           # which utterances start a task (nothing launched)
 python tests/test_computer.py        # computer use: routing, allowed tools, the gate, cancel
