@@ -516,6 +516,16 @@ class Speaker:
         self.current_started = 0.0
         self.current_seconds = 0.0
         self.last_item = 0.0
+        self.pan_right = False  # her voice goes to the right ear only while something else is playing (see focus.py)
+        self.focus = None
+        if os.environ.get("PHANTOM_VOICE_FOCUS", "1") != "0" and not os.environ.get("PHANTOM_VOICE_TEST_NOPLAY"):
+            try:
+                import focus
+
+                self.focus = focus.Focus(DATA)
+                atexit.register(self.focus.restore)
+            except Exception:  # noqa: BLE001 - without it she simply talks as before
+                self.focus = None
         threading.Thread(target=self._make_loop, name="speaker-make", daemon=True).start()
         threading.Thread(target=self._run, name="speaker", daemon=True).start()
 
@@ -658,7 +668,13 @@ class Speaker:
             cmd = ["cat"]  # tests: the sound goes nowhere
             out = subprocess.DEVNULL
         else:
-            cmd = ["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(self.rate), "--channels", "1", "--format", "s16", "--latency", "60ms", "-"]
+            self.pan_right = False
+            if self.focus is not None:
+                try:
+                    self.pan_right = bool(self.focus.acquire(target))  # others step back; True: she takes the right ear
+                except Exception:  # noqa: BLE001
+                    self.pan_right = False
+            cmd = ["pw-play", "--raw", *(["--target", target] if target else []), "--rate", str(self.rate), "--channels", "2" if self.pan_right else "1", "--format", "s16", "--latency", "60ms", "-"]
             out = None
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=out, stderr=subprocess.DEVNULL)
         with self.lock:
@@ -692,6 +708,8 @@ class Speaker:
             self.closing = None
             self.finished.discard(speech_id)
         self.ended_at = time.monotonic()
+        if self.focus is not None:
+            self.focus.release()  # a moment later the others come back (not at once: the next reply may follow)
         emit(event="speech_level", level=0.0)
         emit(event="speech_end", id=speech_id, interrupted=interrupted)
 
@@ -746,7 +764,12 @@ class Speaker:
                 self.gain += (self.target_gain - self.gain) * 0.35
                 piece = (pcm_f[i : i + step] * self.gain * 32767).astype(np.int16)
                 try:
-                    player.stdin.write(piece.tobytes())
+                    if self.pan_right:
+                        stereo = np.zeros((len(piece), 2), dtype=np.int16)
+                        stereo[:, 1] = piece  # right ear only
+                        player.stdin.write(stereo.tobytes())
+                    else:
+                        player.stdin.write(piece.tobytes())
                     player.stdin.flush()
                 except (BrokenPipeError, ValueError, OSError):
                     with self.lock:

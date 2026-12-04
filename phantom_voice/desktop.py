@@ -300,6 +300,11 @@ MEDIA = [
     (re.compile(r"skip(?: (?:this |the )?(?:song|track|one))?|(?:play )?(?:the )?next (?:song|track)"), "next"),
     (re.compile(r"(?:previous|last|go back a|back a)(?: (?:song|track))|(?:play )?(?:the )?previous (?:song|track)|previous"), "previous"),
 ]
+_NUM = r"(?:\d{1,3}|ten|fifteen|twenty|thirty|forty five|sixty|five)"
+SEEK = re.compile(
+    rf"(?:(?:go |skip |jump |fast )?(?:forward|ahead)|fast forward|skip|seek forward|forward it)(?: (?:the )?(?:song|video|track|it|music))?(?: (?:by |for )?(?P<n>{_NUM})(?: seconds?| secs?)?)?"
+    rf"|(?P<back>go back|back|rewind|skip back|jump back|seek back|backward|backwards)(?: (?:the )?(?:song|video|track|it|music))?(?: (?:by |for )?(?P<m>{_NUM})(?: seconds?| secs?)?)?")
+_SEEK_WORDS = {"five": 5, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty five": 45, "sixty": 60}
 SCREENSHOT = re.compile(r"(?:take|grab|capture|make|get|snap)(?: me)? (?:a |an )?(?:quick )?(?:screenshot|screen shot|screen capture|screengrab|"
                         r"picture of (?:the|my) screen)|screenshot|screen shot|capture (?:the |my )?screen|screenshot (?:this|the screen|my screen)")
 LOCK = re.compile(r"lock (?:the |my )?(?:screen|computer|pc|laptop|desktop|session|machine)|lock screen|lock it|lock up")
@@ -334,6 +339,11 @@ def parse(text: str, index: AppIndex) -> Action | None:
     for pattern, word in MEDIA:
         if pattern.fullmatch(t):
             return Action("media", word)
+    if (m := SEEK.fullmatch(t)) and (m.group("n") or t not in ("skip", "back")):
+        n = m.group("n") or m.group("m")
+        secs = _SEEK_WORDS.get(n) if n in _SEEK_WORDS else int(n) if n else 10
+        if secs and 0 < secs <= 600:
+            return Action("media", f"seek:{-secs if m.group('back') else secs}")
     if (m := re.fullmatch(rf"(?P<v>{_OPEN}|go to|navigate to|browse to|visit) (?P<x>.+)", t)):
         x = m.group("x").strip()
         if (u := _url_from(x)) is not None:
@@ -410,6 +420,8 @@ def check(verb: str, arg: str, home: Path = HOME) -> Action | None:
         return Action(verb, str(int(a))) if re.fullmatch(r"\d{1,3}", a) and int(a) <= 100 else None
     if verb == "media":
         a = arg.lower().replace("-", "_")
+        if re.fullmatch(r"seek:-?\d{1,3}", a) and 0 < abs(int(a[5:])) <= 600:
+            return Action(verb, a)
         a = {"play_pause": "toggle", "playpause": "toggle", "prev": "previous", "skip": "next", "stop": "pause"}.get(a, a)
         return Action(verb, a) if a in ("play", "pause", "toggle", "next", "previous") else None
     return Action(verb) if not arg else None  # screenshot, lock_screen take nothing
@@ -690,8 +702,33 @@ class Desktop:
         return True, {"up": "Turning it up!", "down": "Turning it down.", "mute": "Muted.",
                       "unmute": "Sound's back on!"}.get(a) or f"Volume at {a} percent."
 
+    def seek(self, secs: int) -> tuple[bool, str]:
+        """Jump the playing track forward or back by `secs` seconds, through MPRIS (Chrome and most players offer it)."""
+        said = f"Skipped ahead {secs} seconds!" if secs > 0 else f"Back {-secs} seconds."
+        if self.which("playerctl"):
+            ok = self.run(["playerctl", "position", f"{abs(secs)}{'+' if secs > 0 else '-'}"], wait=True) == 0
+            return (True, said) if ok else (False, "Nothing's playing that I can seek in.")
+        if not self.which("gdbus"):
+            return False, "I can't seek: neither playerctl nor gdbus is installed."
+        out = self.query(["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus", "--object-path",
+                          "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"])
+        players = re.findall(r"'(org\.mpris\.MediaPlayer2\.[A-Za-z0-9._-]+)'", out)
+        for p in players:  # the one that is playing, else the first
+            st = self.query(["gdbus", "call", "--session", "--dest", p, "--object-path", "/org/mpris/MediaPlayer2", "--method",
+                             "org.freedesktop.DBus.Properties.Get", "org.mpris.MediaPlayer2.Player", "PlaybackStatus"])
+            if "Playing" in st:
+                players = [p]
+                break
+        if not players:
+            return False, "Nothing's playing that I can seek in."
+        ok = self.run(["gdbus", "call", "--session", "--dest", players[0], "--object-path", "/org/mpris/MediaPlayer2",
+                       "--method", "org.mpris.MediaPlayer2.Player.Seek", str(secs * 1_000_000)], wait=True) == 0
+        return (True, said) if ok else (False, "Sorry, the player didn't answer.")
+
     def media(self, act: Action) -> tuple[bool, str]:
         a = act.arg
+        if a.startswith("seek:"):
+            return self.seek(int(a[5:]))
         said = {"play": "Playing!", "pause": "Paused.", "toggle": "Okay.", "next": "Skipping ahead!", "previous": "Going back a track."}[a]
         if self.which("playerctl"):
             cmd = {"toggle": "play-pause"}.get(a, a)
